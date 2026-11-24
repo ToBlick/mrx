@@ -149,7 +149,7 @@ the pair `--seed` / `--no-seed`:
 | pressure | `--pressure.target`, `--pressure.scale`, `--pressure.beta`, `--pressure.anisotropy`, `--pressure.label-tol`, `--pressure.tol`, `--pressure.cells` |
 | current | `--current.target`, `--current.scale`, `--current.tol`, `--current.start` |
 | mesh | `--mesh.align`, `--mesh.rebuild-factor`, `--mesh.bar`, `--mesh.move-tol` |
-| output | `--output.out`, `--output.restart` |
+| output | `--output.out`, `--output.restart`, `--output.compile-cache` |
 
 The `params` of `relax.json` hold the same settings as one flat dict with
 the keys of earlier runs (`geometry`, `resolution`, `spline_degree`,

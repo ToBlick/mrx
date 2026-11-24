@@ -48,6 +48,9 @@ below ``--current.tol`` (1e-4, :func:`mrx.relaxation.twist.current_error`). The 
 numbers of every such test are recorded under ``stopping``, the stop reason under ``summary``. With ``--budget.force-tol
 0`` the run takes all of ``--budget.steps``.
 
+The JAX compilation cache keeps the compiled programs on disk (:func:`mrx.paths.compile_cache`), so a second run of the
+same discretisation compiles little. ``--output.no-compile-cache`` or an empty ``MRX_COMPILE_CACHE`` turns it off.
+
 With ``--mesh.align`` the pole of the mesh stays on the magnetic axis (:mod:`mrx.relaxation.mesh_motion`). A run from
 the vacuum field of a namelist starts on a mesh moved onto the vacuum's axis, with the vacuum solved on it. Then the
 pole moves only at a chunk boundary where the field is at an equilibrium (its squared force residual below
@@ -106,7 +109,7 @@ def main(cfg, fit=None):
     import mrx
     from mrx.relaxation.initial_conditions import initial_field
     from mrx.nullspace import compute_nullspaces
-    from mrx.paths import data_file, runs_root
+    from mrx.paths import compile_cache, data_file, runs_root
     from mrx.relaxation.loop import (BestState, initial_state, radial_cell_sq, read_checkpoint, read_field, relax,
                                      write_checkpoint)
     from mrx.relaxation import mesh_motion
@@ -121,7 +124,9 @@ def main(cfg, fit=None):
     from mrx.flux_label import ANISOTROPY, LABEL_MARGIN, label_condition, radius_flux
 
     g, d, n, b, dr = cfg.geometry, cfg.descent, cfg.newton, cfg.budget, cfg.drive
-    print(f"[env] mrx from {mrx.__file__}  precision {mrx.DTYPE.name}  batch {g.max_batch or 'all'}", flush=True)
+    cache = compile_cache() if cfg.output.compile_cache else None
+    print(f"[env] mrx from {mrx.__file__}  precision {mrx.DTYPE.name}  batch {g.max_batch or 'all'}  "
+          f"compilation cache {cache or 'off'}", flush=True)
     out = cfg.output.out or os.path.join(runs_root(), "relax", time.strftime("%Y-%m-%d"), time.strftime("%H-%M-%S"))
     ckpt_dir = os.path.join(out, "checkpoints")
     os.makedirs(ckpt_dir, exist_ok=True)

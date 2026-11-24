@@ -272,6 +272,8 @@ class Output:
     """The directory the run writes to. Unset, it is relax/<date>/<time> under $MRX_DATA/runs/mrx, or under outputs without MRX_DATA."""
     restart: Optional[str] = None
     """Continue from a checkpoint file checkpoints/state_<step>.h5 written with the same geometry, resolution and spline degree."""
+    compile_cache: bool = True
+    """Keep the compiled programs in JAX's persistent compilation cache, in $MRX_COMPILE_CACHE or ~/.cache/mrx/jax (mrx.paths.compile_cache). An empty MRX_COMPILE_CACHE turns it off too."""
 
 
 @tyro.conf.configure(tyro.conf.EnumChoicesFromValues)
