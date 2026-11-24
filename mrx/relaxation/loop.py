@@ -33,8 +33,8 @@ from mrx.derham_sequence import DeRhamSequence
 from mrx.precision import DTYPE, inner, lift
 from mrx.relaxation.newton import (NEWTON_MASS_SOLVE_TOL, NEWTON_MAXITER, NEWTON_PENALTY, NEWTON_TOL,
                                    newton_direction, target_direction)
-from mrx.relaxation.physics import (beta_vol, compute_divergence_norm, compute_helicity, current, electric_field,
-                                   induction_field, resistive_step, weak_pressure)
+from mrx.relaxation.physics import (compute_divergence_norm, compute_helicity, current, electric_field,
+                                   induction_field, resistive_step)
 from mrx.relaxation.shells import Shells
 from mrx.relaxation.twist import Slips
 
@@ -423,39 +423,37 @@ def force_scale(seq: DeRhamSequence, B: jnp.ndarray) -> jnp.ndarray:
 force_scale_jit = eqx.filter_jit(force_scale)
 
 
-def sample(ts: TimeStepper, state: State, pw_guess: jnp.ndarray) -> tuple[State, jnp.ndarray, dict]:
-    """Return ``(state, p_w, scalars)``, the diagnostics of the current field ``state.B_n``.
+def sample(ts: TimeStepper, state: State) -> tuple[State, dict]:
+    """Return ``(state, scalars)``, the diagnostics of the current field ``state.B_n``.
 
     ``scalars`` is a dict of Python floats: the energy ``E``, the force norm ``F`` and residual ``resid`` (as in
-    the trace of :func:`relax`), the ``helicity``, ``JoverB`` (``||J|| / ||B||``), ``JB`` (``int J . B``) and
-    ``beta_vol``. ``p_w`` is the weak pressure, to be passed back as ``pw_guess`` next time. The returned state
-    has refreshed warm starts.
+    the trace of :func:`relax`), the ``helicity``, ``JoverB`` (``||J|| / ||B||``) and ``JB`` (``int J . B``). The
+    returned state has refreshed warm starts. There is no beta: the pressure of a fixed boundary is defined up to a
+    constant, which only a target fixes (:func:`mrx.relaxation.shells.target_beta`).
 
     The field is in the units of the equilibrium file and the norms integrate over one field period. For a field in
     tesla on a map in metres ``E`` is in T^2 m^3 (``mu_0`` times the energy in joules), ``F`` in T^2 m^1/2 and the
-    helicity in T^2 m^4. ``resid``, ``beta_vol`` and the ratios printed by :func:`relax` do not depend on the
+    helicity in T^2 m^4. ``resid`` and the ratios printed by :func:`relax` do not depend on the
     field's scale.
     """
-    state, p_w, scalars, MB = _sample(ts, state, pw_guess)
+    state, scalars, MB = _sample(ts, state)
     # E in the arithmetic of the solves: in float32 its changes over a run are below the float32 round-off
-    return state, p_w, {"E": 0.5 * inner(lift(state.B_n), MB), **{k: float(v) for k, v in scalars.items()}}
+    return state, {"E": 0.5 * inner(lift(state.B_n), MB), **{k: float(v) for k, v in scalars.items()}}
 
 
 @eqx.filter_jit
-def _sample(ts, state, pw_guess):
+def _sample(ts, state):
     seq = ts.seq
     odd = seq.odd
     B, w = state.B_n, state.warm
     J, JxB_dual = ts._lorentz(B, w.J)
     F, MF, a_F = ts._force(JxB_dual, w.a_F)
-    p_w = weak_pressure(J, B, seq, p_guess=pw_guess)
     h, A = compute_helicity(B, seq, w.A)
     F_norm = jnp.sqrt(F @ MF)
     scalars = dict(F=F_norm, resid=(F_norm / force_scale(seq, B)) ** 2, helicity=h,
-                   JoverB=odd.l2_norm(J, 1) / odd.l2_norm(B, 2), JB=J @ (odd.P[2, 1] @ B),
-                   beta_vol=beta_vol(B, p_w, seq))
+                   JoverB=odd.l2_norm(J, 1) / odd.l2_norm(B, 2), JB=J @ (odd.P[2, 1] @ B))
     state = eqx.tree_at(lambda s: (s.warm.J, s.warm.a_F, s.warm.A), state, (J, a_F, A))
-    return state, p_w, scalars, odd.M[2] @ lift(B)
+    return state, scalars, odd.M[2] @ lift(B)
 
 
 def write_checkpoint(path: str, state: State, step: int, seq: DeRhamSequence) -> None:
@@ -621,7 +619,6 @@ def relax(state: State, ts: TimeStepper, steps: int, chunk: int = 500, it0: int 
     """
     if chunk < 1 or steps % chunk:
         raise ValueError("steps must be a positive multiple of chunk")
-    seq = ts.seq
     t_arm = time.perf_counter()
     t_out = 0.0     # time spent in samples, callbacks and rebuilds, which wall excludes
     if rebuild is not None:
@@ -638,14 +635,12 @@ def relax(state: State, ts: TimeStepper, steps: int, chunk: int = 500, it0: int 
         for k, v in dict(it=it, wall=wall, **scalars).items():
             qoi.setdefault(k, []).append(v)
 
-    pw = jnp.zeros(seq.even.n(0))
-    state, pw, scalars = sample(ts, state, pw)   # the start of THIS run
+    state, scalars = sample(ts, state)   # the start of THIS run
     E0, h0 = scalars["E"], scalars["helicity"]
     record(it0, scalars)
     if verbose:
         print(f"[start] it {it0}  E={E0:.8e} T^2m^3  |F|={scalars['F']:.4e} T^2m^1/2  "
-              f"resid={scalars['resid']:.4e}  H={h0:+.6e} T^2m^4  J/B={scalars['JoverB']:.4f}  "
-              f"beta_vol={scalars['beta_vol']:.3e}", flush=True)
+              f"resid={scalars['resid']:.4e}  H={h0:+.6e} T^2m^4  J/B={scalars['JoverB']:.4f}", flush=True)
     t_end = t_arm   # the end of the last chunk's steps
 
     n_done, stop = 0, "running"
@@ -676,13 +671,13 @@ def relax(state: State, ts: TimeStepper, steps: int, chunk: int = 500, it0: int 
                 trace.setdefault(k, []).extend(v.tolist())
         resid_mean = float(ch["resid"].mean())
 
-        state, pw, scalars = sample(ts, state, pw)
+        state, scalars = sample(ts, state)
         record(it, scalars)
         if verbose:
             print(f"  it {it:>5d}  (E_0-E)/E_0={(E0 - scalars['E']) / E0:.4e}  |F|={ch['F'][-1]:.4e}  "
                   f"resid={scalars['resid']:.3e} (chunk mean {resid_mean:.3e})  H={scalars['helicity']:+.6e}  "
                   f"dH/|H_0|={(scalars['helicity'] - h0) / abs(h0):+.3e}  dt={ch['dt'].mean():+.3e}  "
-                  f"cos min={np.nanmin(cos):+.4f}  divB={ch['div'].max():.2e}  beta_vol={scalars['beta_vol']:.3e}  "
+                  f"cos min={np.nanmin(cos):+.4f}  divB={ch['div'].max():.2e}  "
                   f"[{wall:.0f}s steps +{t_out:.0f}s other]"
                   + (f"\n           newton: MINRES it mean {np.abs(ch['newton_it']).mean():.0f} max "
                      f"{np.abs(ch['newton_it']).max()}, unconverged {int((ch['newton_it'] < 0).sum())}, "
@@ -733,7 +728,6 @@ def print_summary(res: RelaxResult, ts: TimeStepper) -> None:
     h = np.array(q["helicity"])
     print(f"    helicity {h[0]:+.6e} -> {h[-1]:+.6e}  drift {h[-1] - h[0]:+.3e}"
           f"  relative {(h[-1] - h[0]) / abs(h[0]):+.3e}")
-    print(f"    beta_vol {q['beta_vol'][0]:.4e} -> {q['beta_vol'][-1]:.4e}")
     dts, dt_star = np.array(tr["dt"]), np.array(tr["dt_star"])
     taken = dts * np.array(tr["cfl"])
     sub = np.array(tr["substeps"])

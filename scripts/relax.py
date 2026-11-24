@@ -116,7 +116,7 @@ def main(cfg, fit=None):
                                      write_checkpoint)
     from mrx.relaxation import mesh_motion
     from mrx.relaxation.mesh_motion import install_checkpoint_map, write_map
-    from mrx.relaxation.physics import current, resistive_step, weak_pressure
+    from mrx.relaxation.physics import compute_force, pressure_values, resistive_step
     from mrx.relaxation.shells import (ERROR_BINS, build_shells, label, load_target, pressure_error, profile_cells,
                                       shell_residual, target_beta)
     from mrx.relaxation.seeding import energy_seed
@@ -312,11 +312,11 @@ def main(cfg, fit=None):
                 # mean of a function of the label
                 scale = dict(scale=pr.beta / beta)
                 p_q, beta = scale["scale"] * p_q, pr.beta
-            err, const = pressure_error(seq, weak_pressure(current(state.B_n, seq), state.B_n, seq), s_q, p_q,
+            err, const = pressure_error(seq, compute_force(state.B_n, seq)[1], s_q, p_q,
                                         ERROR_BINS)
             results["pressure"]["rebuilds"].append(dict(step=it, label_it=info, error=err, constant=const,
                                                         beta=beta, **scale, **record))
-            print(f"[pressure] step {it}: |p - p*| / |p*| {err:.3e} in the gauge <p> = <p*> (p = p_w + C, "
+            print(f"[pressure] step {it}: |p - p*| / |p*| {err:.3e} in the gauge <p> = <p*> (p + C, "
                   f"C {const:+.2e} max p*), beta {beta:.5e}, label CG {info}", flush=True)
             return p_q
     # --- the prescribed current: the poloidal flux slips as Newton unknowns, rebuilt every chunk. With --iota.target
@@ -493,8 +493,8 @@ def main(cfg, fit=None):
         if first:
             # the continuation starts from the start field's own values
             if pr:
-                p_w = weak_pressure(current(state.B_n, seq), state.B_n, seq)
-                cont["p0"] = np.asarray(seq.even.evaluate_at_quadrature(p_w, 0))[:, 0]
+                # its constant does no work on the shells, whose divergences have zero mean
+                cont["p0"] = np.asarray(pressure_values(compute_force(state.B_n, seq)[1], seq))
             if cfg.iota:
                 cont["r0"] = np.asarray(iota_residual(seq, state.B_n, s_q, iota_star, cells + 2)(state.B_n)[0],
                                         dtype=np.float64)

@@ -52,7 +52,7 @@ from mrx.flux_label import enclosed_flux, flux_label
 from mrx.operators import _hodge_split
 from mrx.precision import to_working
 from mrx.relaxation.newton import atom_profiles, parallel_penalty_profile, second_variation
-from mrx.relaxation.physics import current, induction_field
+from mrx.relaxation.physics import current, induction_field, pressure_values
 from mrx.spline_bases import SplineBasis, knot_vector
 
 
@@ -241,23 +241,23 @@ def target_beta(seq, B, p_q):
     return float(jnp.sum(wJ * p_q)) / (0.5 * float(seq.odd.l2_norm_sq(B, 2)))
 
 
-def pressure_error(seq, p_w, s_q, p_q, bins):
-    """``(err, constant)``: the pressure against the target values ``p_q`` on ``bins`` bins uniform in ``sqrt(s)``.
+def pressure_error(seq, p, s_q, p_q, bins):
+    """``(err, constant)``: the pressure ``p`` of :func:`mrx.relaxation.physics.compute_force` (a 3-form, the
+    multiplier the shell rows control) against the target values ``p_q`` on ``bins`` bins uniform in ``sqrt(s)``.
 
     In a fixed boundary the pressure is a multiplier defined up to a constant, and no shell move changes it (their
     sum, a uniform compression, would move the wall). Its constant is fixed by the gauge ``<p> = <p*>`` (volume means),
     with which the shells' ``K - 1`` zero-sum rows and the gauge make all ``K`` moments of ``p - p*`` vanish at an
-    equilibrium. The pressure is then ``p_w + C`` with ``p_w`` the weak pressure (a 0-form
-    that vanishes on the wall) and ``C = <p* - p_w>``. ``err`` is the volume-weighted error of ``p_w + C`` over the
-    target's norm, ``constant`` is ``C`` over the target's maximum."""
+    equilibrium. The pressure is then ``p + C`` with ``C = <p* - p>``. ``err`` is the volume-weighted error of
+    ``p + C`` over the target's norm, ``constant`` is ``C`` over the target's maximum."""
     wJ = seq.quad.w * seq.jacobian_j
     b = jnp.minimum((jnp.sqrt(s_q) * bins).astype(jnp.int32), bins - 1)       # s = 1 belongs to the last bin
     V = jnp.zeros(bins).at[b].add(wJ)
-    pw_q = seq.even.evaluate_at_quadrature(p_w, 0)[:, 0]
+    p_values = pressure_values(p, seq)
     # a bin the label leaves empty has no volume and no error
     filled, V_ = V > 0, jnp.where(V > 0, V, 1.0)
-    e = jnp.where(filled, jnp.zeros(bins).at[b].add(wJ * (pw_q - p_q)) / V_, 0.0)
+    e = jnp.where(filled, jnp.zeros(bins).at[b].add(wJ * (p_values - p_q)) / V_, 0.0)
     t = jnp.where(filled, jnp.zeros(bins).at[b].add(wJ * p_q) / V_, 0.0)
-    C = -jnp.sum(V * e) / jnp.sum(V)                     # <p* - p_w>
+    C = -jnp.sum(V * e) / jnp.sum(V)                     # <p* - p>
     return (float(jnp.sqrt(jnp.sum(V * (e + C) ** 2) / jnp.sum(V * t ** 2))),
             float(C / jnp.max(jnp.abs(t))))

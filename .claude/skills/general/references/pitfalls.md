@@ -23,7 +23,7 @@ in the code and does not belong in user docs.
 | a float32 solve that stalls near 1e-7: something accurate was formed in float32, lift it | `concepts/precision.md` "Double-single", `docs/research/solvers_precision.md` 8 |
 | a missed `1/nfp`, a wrong `nfp`, `s` read as `r`, `load` vs `interpolate` components | `concepts/equilibrium_input.md` 4 |
 | a new file: check `div B`, the discarded wall part, iota, the initial force residual | `concepts/equilibrium_input.md` 5 |
-| strong `p` vs weak `p_w` | `concepts/relaxation.md` "Two pressures" |
+| the pressure's gauge | `concepts/relaxation.md` "The pressure" |
 | the field-aligned null space of the Newton Hessian, the penalty | `concepts/relaxation.md` "Newton", `docs/research/relaxation.md` 3 |
 | MINRES needs its Lanczos vectors reorthogonalised, mass solves in the Hessian at 1e-6 | `concepts/relaxation.md` "Newton" |
 | a seed narrower than about 3 radial cells is reconnected away | `docs/research/relaxation.md` 5 |

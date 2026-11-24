@@ -174,23 +174,18 @@ then goes to the resistive steady state of that current.
 - `compute_divergence_norm(B, seq)`: `||G_2 B||`, no solve.
 - `force_scale(seq, B) = ||grad(|B|^2/2)||`: the scale of the force residual
   `resid = ||F||^2_M / ||grad(|B|^2/2)||^2`, O(1) at any beta.
-- `weak_pressure(J, B, seq)` and `beta_vol(B, p_w, seq)`: below.
+- `pressure_values(p, seq)`: the pressure of `compute_force` at the quadrature points, below.
 
-### Two pressures
+### The pressure
 
-**Strong** `p` (from `compute_force`, a 3-form, computed on request): the multiplier of the
-constrained principle. The force is projected onto the Dirichlet 2-forms
-first, which discards its normal component, so `dp/dn = 0` on the wall and
-`p` is defined up to a constant. It is the right multiplier for the
-descent and blind to the wall force.
-
-**Weak** `p_w` (from `weak_pressure`, a Dirichlet 0-form): `J x H` is
-projected onto the natural 1-forms, which keep its normal component, and
-split as `v = F_w + grad p_w` with `p_w = 0` on the wall (one k = 0 Dirichlet
-solve). At a fixed point `F_w` vanishes and `dp_w/dn` is the wall force.
-Read `p_w` for the pressure profile and beta:
-`beta_vol = int p_w dV / int |B|^2/2 dV`, with `p_w` in T^2 (`mu_0` times the pressure in Pa). It is computed by the
-sampler at every chunk and by `scripts/poincare_trace.py` at the crossings.
+The pressure `p` (from `compute_force`, a 3-form, computed on request) is the multiplier of the constrained
+principle: the force is projected onto the Dirichlet 2-forms and split by the Leray projection, `J x H = F + grad p`.
+It is the pressure the shell rows of a pressure target control, and every pressure diagnostic reads it: the error
+against a target (`mrx.relaxation.shells.pressure_error`) and the pressure at the crossings of
+`scripts/poincare_trace.py`. Its values are its reference component over the Jacobian (`pressure_values`), in T^2
+(`mu_0` times the pressure in Pa). On a fixed wall it is defined up to a constant, which no flow changes, and the
+split returns it with zero mean. With a target the constant is fixed by the gauge `<p> = <p*>`, and beta is the
+target's (`target_beta`). A run without a target has no beta.
 
 ## 4. The loop
 
@@ -205,7 +200,7 @@ start warm.
 in compiled chunks (one `lax.scan` of `chunk` steps, returning the per-step
 trace). Before every chunk it calls `rebuild`, which returns the state and the
 stepper of the chunk (an outer loop sets its targets there). After every chunk it samples the diagnostics once per chunk (`sample`: energy, force
-residual, helicity, `||J||/||B||`, `int J . B`, `beta_vol`, all at the
+residual, helicity, `||J||/||B||`, `int J . B`, all at the
 current field), calls `on_chunk`, and stops at the first boundary at which
 the field's `resid` is below `force_tol` and `settled(it)`, asked after the
 rebuild there, says the outer loops have settled, or after `steps`. It returns a
@@ -241,6 +236,6 @@ times the energy in joules), the force norm `||F||_M` in T^2 m^1/2 and the
 helicity in T^2 m^4. The step `dt u` does not depend on the field's scale.
 The Newton `dt` is a number, the `dt` of gradient descent scales as
 `|B|^-2`. The force residual `resid`, the relative energy and helicity
-changes, `beta_vol`, the seed amplitudes and the iteration counts are
+changes, the seed amplitudes and the iteration counts are
 ratios and do not depend on it. A run from the field times any factor is
 the same run up to round-off.

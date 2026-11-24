@@ -6,8 +6,8 @@ from the resolution, degree, knots, symmetry, grading and theta cells of the map
 (:func:`mrx.relaxation.loop.checkpoint_attrs`) on the geometry file ``--geometry``, which is the run's VMEC wout,
 GVEC state or DESC output. A checkpoint of a run whose mesh is not on the file's sections (a moving mesh, sections
 normal to the axis) holds its map and its frame, which are installed: the checkpoints of one call must share one map.
-The weak pressure of each field (``mrx.relaxation.physics.weak_pressure``, zero on the wall) is evaluated at every
-crossing.
+The pressure of each field (the 3-form of ``mrx.relaxation.physics.compute_force``, the multiplier the shells control,
+in its zero-mean gauge) is evaluated at every crossing.
 
 The archive ``trace.npz`` goes into the run directory of the first checkpoint, the parent of its ``checkpoints/``
 folder. ``scripts/poincare_plot.py`` draws it and is cheap enough for the login node, so changing the figure never
@@ -25,11 +25,11 @@ pressure), ``<f>_iota``, ``<f>_seed_r``, ``<f>_keep``, ``<f>_chaotic``, ``<f>_sh
 round, see ``--reseed``), ``<f>_escape_period`` (``inf`` for a line that stayed inside) and ``<f>_drift``, and with
 ``--padding-lines`` the same entries for the padding lines under ``<f>_pad_...``. Per field and plane it holds
 ``<f>_zeta<plane>_{R,Z,axisR,axisZ,logr,logth,logz}`` (with ``--sections phi`` ``zeta<plane>`` names the plane
-``phi``, and the crossings of a line after it left the domain are NaN) and ``<f>_zeta<plane>_pressure``, the weak
+``phi``, and the crossings of a line after it left the domain are NaN) and ``<f>_zeta<plane>_pressure``, the
 pressure at every crossing. The archive holds trace results only. Every choice about the drawing is left to the
 plotter.
 
-The integrator is compiled once per mesh and step schedule. The weak pressure costs two extra solves per field.
+The integrator is compiled once per mesh and step schedule. The pressure costs one Leray split per field.
 """
 import os
 import sys

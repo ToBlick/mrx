@@ -12,7 +12,7 @@ wide, and the crossings rasterised at ``--dpi``. ``--pgf`` also writes the figur
 ``\input`` into a LaTeX document (this needs TeX Live on the PATH). The script uses plain matplotlib and runs on
 the login node in seconds per page.
 
-The pressure shown is the archived weak pressure divided by the field's mean magnetic pressure,
+The pressure shown is the archived pressure divided by the field's mean magnetic pressure,
 ``p_norm = p / <B^2 / 2>``. ``--no-pressure`` leaves it out. The resonant iota values marked on the colour bar are
 picked from the iota range shown.
 
@@ -38,7 +38,7 @@ class Plot:
     out: Optional[str] = None
     """The directory for the pages. Unset, it is <archive dir>/poincare."""
     pressure: bool = True
-    """Draw the normalised weak pressure (below the section and the chart, and on the right axis of the profile)."""
+    """Draw the normalised pressure (below the section and the chart, and on the right axis of the profile)."""
     profile_rays: int = 1
     """The number of poloidal rays in the logical profile (theta = 0.5, then 1/3, 0.2, ...), each with its own marker."""
     dot_scale: float = 0.15

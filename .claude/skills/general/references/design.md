@@ -119,8 +119,9 @@ listed there is reopened only with new measurements.
 
 ## Diagnostics
 
-- **Two pressures**: the strong `p` of the descent (`compute_force`, on request) and the weak `p_w`, zero on the
-  wall, for profiles and `beta_vol` (`concepts/relaxation.md` "Two pressures").
+- **One pressure**: the 3-form `p` of the Leray split (`compute_force`), the multiplier the shell rows control, for
+  every pressure diagnostic, in the gauge `<p> = <p*>` with a target. No beta without a target (Tobias 2026-11-24,
+  the weak 0-form `p_w` is gone, `concepts/relaxation.md` "The pressure").
 - **`resid = ||F||^2_M / ||grad(B^2/2)||^2`**, of order one at any beta (`concepts/relaxation.md` 3).
 - **Poincare sections** trace with `zeta` as time, all fields of a run in one batch, and render separately
   (`relaxation.md` "Poincare sections", `sharp_bits.md` "Poincare sections").

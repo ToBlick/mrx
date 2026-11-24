@@ -1,7 +1,7 @@
 """MRX against the exact Solov'ev tokamak on the shared sequence.
 
 - the projections: the field ``b0`` of the wout against the exact ``B``, its weak current against the projection of
-  the exact ``mu0 J`` onto the Dirichlet 1-forms, its weak pressure against the exact ``p``,
+  the exact ``mu0 J`` onto the Dirichlet 1-forms, its pressure (the 3-form of the Leray split) against the exact ``p``,
 - the observation error of the transform: the weak residual ``r_j = int (iota - iota*) M_j ds`` of ``b0`` against
   the exact transform,
 - Newton steps from a perturbed exact state return to the discrete equilibrium next to the exact one,
@@ -19,23 +19,23 @@ import pytest
 from mrx.flux_label import ANISOTROPY
 from mrx.precision import DTYPE, eps
 from mrx.relaxation.loop import FORCE_TOL, TimeStepper, initial_state, relax
-from mrx.relaxation.physics import current, weak_pressure
+from mrx.relaxation.physics import compute_force, current
 from mrx.relaxation.shells import (ERROR_BINS, SHELL_TOL, build_shells, label, pressure_error, profile_cells,
                                   shell_residual)
 from mrx.relaxation.twist import (IOTA_TOL, current_on_label, iota_fit, iota_newton, iota_residual,
                                  project_iota_target)
 from test.conftest import field_error
 
-#: The projections: the field, the weak current against the projected exact current, the weak pressure against the
+#: The projections: the field, the weak current against the projected exact current, the pressure against the
 #: exact pressure, the largest local mean of the transform's miss over the largest transform and the projection of
-#: the flux ratios: 2.3e-3, 1.95e-2, 9.7e-3, 3.6e-5 and 6.0e-5 measured on the tokamak (12,16,8), 5 profile cells, in
-#: float64 and float32 (2026-11-23).
-BANDS = dict(B=3e-3, J=2.5e-2, p=1.3e-2, iota=7e-5, iota_fit=8e-5)
-#: The end of the run with the exact targets: the pressure against the projected target, 9.2e-3 after 10 steps in
-#: float64 (2026-11-23), and the transform's weak residual, 7.5e-7 when the stopping rule ends the run after 15 steps
+#: the flux ratios: 2.3e-3, 1.95e-2, 4.5e-3, 3.6e-5 and 6.0e-5 measured on the tokamak (12,16,8), 5 profile cells, in
+#: float64 and float32 (2026-11-23, the 3-form pressure 2026-11-24: the weak 0-form pressure was 9.7e-3).
+BANDS = dict(B=3e-3, J=2.5e-2, p=6e-3, iota=7e-5, iota_fit=8e-5)
+#: The end of the run with the exact targets: the pressure against the projected target, 3.4e-3 (the weak 0-form
+#: pressure was 9.2e-3), and the transform's weak residual, 7.5e-7 when the stopping rule ends the run after 15 steps
 #: (rebuilds at 0, 5, 10, 15: shell rows 5.5e-3, 4.5e-5, 3.1e-6, 1.5e-7, iota r_max 3.7e-5, 4.4e-4, 1.4e-5, 6.0e-7,
 #: float64, 2026-11-24).
-TARGET_BANDS = dict(p=1.3e-2, iota=2e-6)
+TARGET_BANDS = dict(p=4.5e-3, iota=2e-6)
 #: The size of the smooth perturbation of the Newton run, relative to the field.
 PERTURBATION = 1e-3
 #: Newton steps of the runs: the perturbed field is below the bar after 3 (9.3e-9), the exact targets after 3 with one
@@ -68,8 +68,8 @@ def _p_star(eq):
 
 def test_projections(eq, seq, b0):
     """The field ``b0`` against the exact field, its weak current ``M_1 J = D_1^T B`` against the L2 projection of
-    the exact ``mu0 J`` onto the Dirichlet 1-forms (the weak current has no tangential part on the wall), and its weak
-    pressure, gauged by its mean (:func:`mrx.relaxation.shells.pressure_error`), against the exact ``mu0 p`` at the
+    the exact ``mu0 J`` onto the Dirichlet 1-forms (the weak current has no tangential part on the wall), and its
+    pressure (the 3-form of :func:`mrx.relaxation.physics.compute_force`), gauged by its mean (:func:`mrx.relaxation.shells.pressure_error`), against the exact ``mu0 p`` at the
     quadrature points, within :data:`BANDS`."""
     odd = seq.odd
 
@@ -89,7 +89,7 @@ def test_projections(eq, seq, b0):
     e_J = float(odd.l2_norm(J_h - J_proj, 1) / odd.l2_norm(J_proj, 1))
     X, _ = _points(seq)
     s_q, _, _ = label(seq, b0, ANISOTROPY)
-    e_p, _ = pressure_error(seq, weak_pressure(J_h, b0, seq), s_q, jnp.asarray(_mu0_p(eq, X)), ERROR_BINS)
+    e_p, _ = pressure_error(seq, compute_force(b0, seq)[1], s_q, jnp.asarray(_mu0_p(eq, X)), ERROR_BINS)
     print(f"\n  B {e_B:.3e}, J {e_J:.3e}, p {e_p:.3e}")
     assert e_B < BANDS["B"] and e_J < BANDS["J"] and e_p < BANDS["p"]
 
@@ -182,7 +182,7 @@ def test_the_exact_targets_are_a_fixed_point(eq, seq, b0):
     B = res.state.B_n
     s_q, _, _ = label(seq, B, ANISOTROPY)
     X, _ = _points(seq)
-    e_p, _ = pressure_error(seq, weak_pressure(current(B, seq), B, seq), s_q, jnp.asarray(_mu0_p(eq, X)), ERROR_BINS)
+    e_p, _ = pressure_error(seq, compute_force(B, seq)[1], s_q, jnp.asarray(_mu0_p(eq, X)), ERROR_BINS)
     r = np.asarray(iota_residual(seq, B, s_q, iota_star, profile_cells(seq) + 2)(B)[0])
     miss = float(np.abs(r).max() / eq.iota(0.0))
     start, end = field_error(eq, seq, b0), field_error(eq, seq, B)
