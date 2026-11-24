@@ -209,7 +209,8 @@ residual, helicity, `||J||/||B||`, `int J . B`, `beta_vol`, all at the
 current field), calls `on_chunk`, and stops at the first boundary at which
 the field's `resid` is below `force_tol` and `settled(it)`, asked after the
 rebuild there, says the outer loops have settled, or after `steps`. It returns a
-`RelaxResult` (the state, the trace, the samples, the stopping reason).
+`RelaxResult` (the state, the trace, the samples, the stopping reason, the
+times of the chunks).
 `write_checkpoint` / `read_checkpoint` store and restore a state as one
 HDF5 file with the discretisation as attributes (`checkpoint_attrs`).
 

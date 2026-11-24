@@ -76,7 +76,9 @@ Output (in ``--output.out``):
                                  (the target's moments and before every chunk and at the end the current's), ``mesh``
                                  (the moves of the start, every move of the axis and every check without a move, the
                                  chunks' MINRES counts and the builds of the preconditioners), ``stopping`` (the
-                                 tests of the stopping rule), the per-step ``trace``, the per-chunk ``qoi`` and the
+                                 tests of the stopping rule), the per-step ``trace``, the per-chunk ``qoi``, the
+                                 per-chunk ``timing`` (the step range, the seconds of its compiled steps and the
+                                 seconds outside them before it, :class:`mrx.relaxation.loop.RelaxResult`) and the
                                  ``summary``, whose ``stop`` is ``converged`` or ``steps``. The file is rewritten
                                  after every chunk.
     checkpoints/state_<step>.h5  The descent state at the start and after every chunk
@@ -599,7 +601,7 @@ def main(cfg, fit=None):
             built.update(last=float(nit.mean()), cap=bool(nit.max() >= n.maxiter))
         last = {k: v[-1] for k, v in qoi.items() if k not in ("it", "wall")}
         results.update(
-            trace=trace, qoi=qoi,
+            trace=trace, qoi=qoi, timing=res.timing,
             summary=dict(steps=res.steps, stop=res.stop, wall=res.wall,
                          E0=qoi["E"][0], E_removed=qoi["E"][0] - qoi["E"][-1], F_final=trace["F"][-1],
                          resid_final=trace["resid"][-1],

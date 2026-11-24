@@ -576,7 +576,11 @@ class RelaxResult(NamedTuple):
     energy change the line search predicts, ``-dt <F, u> (1 - dt / 2 dt_star)``) and ``cos`` (the cosine between
     force and velocity). With shells or slips the line search predicts ``dW``, not ``dE``: the magnetic energy alone may
     rise on a step that lowers ``W``. ``qoi`` holds the diagnostics of :func:`sample` once per chunk, the first
-    entry being the start of the run. ``E0`` is the energy at the start.
+    entry being the start of the run. ``E0`` is the energy at the start. ``timing`` holds one entry per chunk:
+    ``steps``, its first and last step, ``wall``, the seconds of its compiled steps (the first chunk's include their
+    compilation), and ``other``, the seconds spent outside the steps since the previous chunk's steps ended (or since
+    the call, for the first chunk): the samples, ``on_chunk`` and ``rebuild``. A chunk runs as one compiled loop, so
+    no step has a time of its own.
     """
     state: State
     steps: int
@@ -586,6 +590,7 @@ class RelaxResult(NamedTuple):
     qoi: dict
     chunk: int
     E0: float
+    timing: list
 
 
 def relax(state: State, ts: TimeStepper, steps: int, chunk: int = 500, it0: int = 0,
@@ -617,44 +622,49 @@ def relax(state: State, ts: TimeStepper, steps: int, chunk: int = 500, it0: int 
     if chunk < 1 or steps % chunk:
         raise ValueError("steps must be a positive multiple of chunk")
     seq = ts.seq
+    t_arm = time.perf_counter()
+    t_out = 0.0     # time spent in samples, callbacks and rebuilds, which wall excludes
     if rebuild is not None:
         state, ts = rebuild(state, it0)
     trace: dict = {k: [] for k in ("dE_ls", "cos")}    # the per-step scalars are added at the first chunk
     qoi: dict = {}
+    timing: list = []
+    wall = 0.0      # the seconds of the compiled steps
 
-    def result(n_done, stop, wall):
-        return RelaxResult(state, n_done, stop, wall, trace, qoi, chunk, E0)
+    def result(n_done, stop):
+        return RelaxResult(state, n_done, stop, wall, trace, qoi, chunk, E0, timing)
 
-    def record(it, wall, scalars):
+    def record(it, scalars):
         for k, v in dict(it=it, wall=wall, **scalars).items():
             qoi.setdefault(k, []).append(v)
 
-    t_arm = time.perf_counter()
-    t_out = 0.0     # time spent in samples, callbacks and rebuilds, which wall excludes
     pw = jnp.zeros(seq.even.n(0))
-    tq = time.perf_counter()
     state, pw, scalars = sample(ts, state, pw)   # the start of THIS run
     E0, h0 = scalars["E"], scalars["helicity"]
-    record(it0, 0.0, scalars)
+    record(it0, scalars)
     if verbose:
         print(f"[start] it {it0}  E={E0:.8e} T^2m^3  |F|={scalars['F']:.4e} T^2m^1/2  "
               f"resid={scalars['resid']:.4e}  H={h0:+.6e} T^2m^4  J/B={scalars['JoverB']:.4f}  "
               f"beta_vol={scalars['beta_vol']:.3e}", flush=True)
-    t_out += time.perf_counter() - tq
+    t_end = t_arm   # the end of the last chunk's steps
 
     n_done, stop = 0, "running"
     for _ in range(steps // chunk):
         if n_done:
-            tr = time.perf_counter()
             if rebuild is not None:
                 state, ts = rebuild(state, it0 + n_done)
-            converged = scalars["resid"] < force_tol and (settled is None or settled(it0 + n_done))
-            t_out += time.perf_counter() - tr
-            if converged:
+            if scalars["resid"] < force_tol and (settled is None or settled(it0 + n_done)):
                 stop = "converged"
                 break
+        t_steps = time.perf_counter()
         state, ch = _run_chunk(ts, state, jnp.asarray(it0 + n_done), chunk)
         ch = {k: np.asarray(v) for k, v in ch.items()}
+        t_done = time.perf_counter()
+        wall += t_done - t_steps
+        timing.append(dict(steps=[it0 + n_done + 1, it0 + n_done + chunk], wall=t_done - t_steps,
+                           other=t_steps - t_end))
+        t_out += t_steps - t_end
+        t_end = t_done
         n_done += chunk
         it = it0 + n_done
         with np.errstate(invalid="ignore", divide="ignore"):   # a zero velocity has no cosine
@@ -666,10 +676,8 @@ def relax(state: State, ts: TimeStepper, steps: int, chunk: int = 500, it0: int 
                 trace.setdefault(k, []).extend(v.tolist())
         resid_mean = float(ch["resid"].mean())
 
-        tq = time.perf_counter()
-        wall = tq - t_arm - t_out
         state, pw, scalars = sample(ts, state, pw)
-        record(it, wall, scalars)
+        record(it, scalars)
         if verbose:
             print(f"  it {it:>5d}  (E_0-E)/E_0={(E0 - scalars['E']) / E0:.4e}  |F|={ch['F'][-1]:.4e}  "
                   f"resid={scalars['resid']:.3e} (chunk mean {resid_mean:.3e})  H={scalars['helicity']:+.6e}  "
@@ -687,8 +695,7 @@ def relax(state: State, ts: TimeStepper, steps: int, chunk: int = 500, it0: int 
             # no rebuild follows the last chunk, so only a run without outer loops can converge here
             stop = "converged" if scalars["resid"] < force_tol and settled is None else "steps"
         if on_chunk is not None:
-            on_chunk(result(n_done, stop, wall))
-        t_out += time.perf_counter() - tq
+            on_chunk(result(n_done, stop))
         if stop != "running":
             break
     if verbose and stop == "converged":
@@ -696,7 +703,7 @@ def relax(state: State, ts: TimeStepper, steps: int, chunk: int = 500, it0: int 
               + (" and the outer loops settled" if settled is not None else "") + f" at it={it0 + n_done}",
               flush=True)
 
-    res = result(n_done, stop, time.perf_counter() - t_arm - t_out)
+    res = result(n_done, stop)
     if verbose:
         print_summary(res, ts)
     return res
@@ -750,7 +757,7 @@ def save_run(out: str, cfg, seq: DeRhamSequence, start: State, res: RelaxResult,
     """Write a run in the layout of ``scripts/relax.py``: the checkpoints of ``start`` and of the end of ``res``
     under ``out/checkpoints``, and ``relax.json`` with the configuration ``cfg`` (a
     :class:`~mrx.relaxation.config.RelaxConfig`) and the facts of the run under ``params``, then the entries of
-    ``record``, the trace and the samples. ``start_kind`` names the start field (``params['ic']``)."""
+    ``record``, the trace, the samples and the chunks' times (``timing``). ``start_kind`` names the start field (``params['ic']``)."""
     checkpoints = os.path.join(out, "checkpoints")
     os.makedirs(checkpoints, exist_ok=True)
     write_checkpoint(os.path.join(checkpoints, "state_000000.h5"), start, 0, seq)
@@ -759,5 +766,5 @@ def save_run(out: str, cfg, seq: DeRhamSequence, start: State, res: RelaxResult,
     params = dict(cfg.params, geometry_path=os.path.abspath(g.path), knots=g.knots, ic=start_kind,
                   h_r_sq=float(radial_cell_sq(seq)), start_step=0)
     with open(os.path.join(out, "relax.json"), "w") as fh:
-        json.dump(dict(params=params, **record, trace=res.trace, qoi=res.qoi), fh, indent=1)
+        json.dump(dict(params=params, **record, trace=res.trace, qoi=res.qoi, timing=res.timing), fh, indent=1)
     print(f"  -> {out}/relax.json and {checkpoints}/", flush=True)
