@@ -38,6 +38,6 @@ in the code and does not belong in user docs.
 - **Krylov extremes are not modes.** Ritz values from a MINRES or CG run do not give the low end of a spectrum. Use
   LOBPCG for that.
 - **Quote no seeded island width without an amplitude sweep.** A seeded width depends on the seed amplitude.
-- **Set `--budget.floor-tol` well below the expected floor** and let `--budget.steps` end the run. Otherwise a
-  table shows the floor-tol instead of the bottom. Judge h-refinement by the floor.
+- **For a floor study set `--budget.force-tol 0`** and let `--budget.steps` end the run. Otherwise the run stops
+  at the bar (1e-8) and a table shows the bar instead of the bottom. Judge h-refinement by the floor.
 - **Known effects are recorded** in `docs/research/`. Check there before "discovering" one.

@@ -57,7 +57,7 @@ class Options:
     """One signed amplitude per --iotas value, the resonant normal field |dB^r| / |B^zeta| at the chain. None takes the amplitudes of the energy criterion, restricted to those chains."""
     scale: float = 1.0
     """The factor applied to the automatic seed."""
-    budget: Budget = Budget(steps=5, chunk=5, floor_tol=0.0)
+    budget: Budget = Budget(steps=5, chunk=5, force_tol=0.0)
     """The step budget of the Newton run on the seeded field."""
     lines: int = 160
     """The number of field lines in the Poincare sections."""

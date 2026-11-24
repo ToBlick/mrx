@@ -144,6 +144,12 @@ CFL = 0.5
 SMOOTHING_C = 0.075
 
 
+#: The squared normalised force residual ``||F||^2 / ||grad(B^2/2)||^2`` below which a field is an equilibrium (the
+#: bar): :func:`relax` stops there once the outer loops have settled. Comparisons of meshes, starts and methods need no
+#: more (Tobias, 2026-11-18). The fixed-boundary runs of the paper spent most of their steps below it.
+FORCE_TOL = 1e-8
+
+
 class TimeStepper(eqx.Module):
     """One step of the energy descent: ``B`` carried along the velocity ``u`` for the time ``dt``.
 
@@ -565,7 +571,7 @@ class RelaxResult(NamedTuple):
     """What :func:`relax` returns and hands to ``on_chunk``.
 
     ``steps`` is the number of steps done in this run, so ``it0 + steps`` is the current step number. ``stop``
-    is ``"steps"``, ``"floor"`` or ``"running"``. ``wall`` is the time in seconds spent in the steps themselves.
+    is ``"converged"``, ``"steps"`` or ``"running"``. ``wall`` is the time in seconds spent in the steps themselves.
     ``trace`` holds the per-step values of :func:`_run_chunk` except ``v`` and ``Fu``, plus ``dE_ls`` (the
     energy change the line search predicts, ``-dt <F, u> (1 - dt / 2 dt_star)``) and ``cos`` (the cosine between
     force and velocity). With shells or slips the line search predicts ``dW``, not ``dE``: the magnetic energy alone may
@@ -583,23 +589,30 @@ class RelaxResult(NamedTuple):
 
 
 def relax(state: State, ts: TimeStepper, steps: int, chunk: int = 500, it0: int = 0,
-          floor_tol: float = 0.0,
+          force_tol: float = 0.0,
           on_chunk: Optional[Callable[[RelaxResult], None]] = None,
           rebuild: Optional[Callable[[State, int], tuple[State, TimeStepper]]] = None,
+          settled: Optional[Callable[[int], bool]] = None,
           verbose: bool = True) -> RelaxResult:
     """Run up to ``steps`` relaxation steps in compiled chunks of ``chunk`` steps and return a :class:`RelaxResult`.
 
     Diagnostics are computed and printed after every chunk, the energy and helicity as changes relative to the
-    start of the run. The run stops early when the mean force residual
-    of a chunk falls below ``floor_tol``. ``on_chunk`` (for example a checkpoint writer) is called after every
-    chunk, the last included, with the run so far: it observes, ``rebuild`` acts. ``it0`` is the step number of
-    ``state``, nonzero for a restart. ``steps`` must be a multiple of ``chunk``.
+    start of the run. ``on_chunk`` (for example a checkpoint writer) is called after every chunk, the last included,
+    with the run so far: it observes, ``rebuild`` acts. ``it0`` is the step number of ``state``, nonzero for a
+    restart. ``steps`` must be a multiple of ``chunk``.
 
     ``rebuild(state, it)`` is called before every chunk, the first one before the start's diagnostics, with the
     state at the step ``it``. It returns the state and the stepper the chunk runs with: an outer loop sets the targets
     of the stepper there (the shells and the slips hold the flux label of one field, so they are rebuilt every chunk),
     a move of the mesh or a seed changes the state. A stepper with arrays of the same shapes does not recompile the
     chunk. The time of ``rebuild`` is not in the result's ``wall``.
+
+    The run stops (``"converged"``) at the first chunk boundary at which the squared normalised force residual of the
+    field, ``||F||^2 / ||grad(B^2/2)||^2`` (:func:`sample`), is below ``force_tol`` and the outer loops have settled:
+    ``settled(it)``, asked after the rebuild at that boundary, which measures the outer loops on the field, returns
+    ``True``. Without ``settled`` the force alone decides. Otherwise it stops after ``steps`` (``"steps"``).
+    ``force_tol = 0`` runs all ``steps``. A run that stops at a rebuild has handed that boundary to ``on_chunk``
+    already, with ``stop`` still ``"running"``.
     """
     if chunk < 1 or steps % chunk:
         raise ValueError("steps must be a positive multiple of chunk")
@@ -631,10 +644,15 @@ def relax(state: State, ts: TimeStepper, steps: int, chunk: int = 500, it0: int 
 
     n_done, stop = 0, "running"
     for _ in range(steps // chunk):
-        if rebuild is not None and n_done:
+        if n_done:
             tr = time.perf_counter()
-            state, ts = rebuild(state, it0 + n_done)
+            if rebuild is not None:
+                state, ts = rebuild(state, it0 + n_done)
+            converged = scalars["resid"] < force_tol and (settled is None or settled(it0 + n_done))
             t_out += time.perf_counter() - tr
+            if converged:
+                stop = "converged"
+                break
         state, ch = _run_chunk(ts, state, jnp.asarray(it0 + n_done), chunk)
         ch = {k: np.asarray(v) for k, v in ch.items()}
         n_done += chunk
@@ -646,7 +664,7 @@ def relax(state: State, ts: TimeStepper, steps: int, chunk: int = 500, it0: int 
         for k, v in ch.items():
             if k not in ("v", "Fu"):        # those only feed cos and dE_ls
                 trace.setdefault(k, []).extend(v.tolist())
-        resid_now = float(ch["resid"].mean())
+        resid_mean = float(ch["resid"].mean())
 
         tq = time.perf_counter()
         wall = tq - t_arm - t_out
@@ -654,7 +672,7 @@ def relax(state: State, ts: TimeStepper, steps: int, chunk: int = 500, it0: int 
         record(it, wall, scalars)
         if verbose:
             print(f"  it {it:>5d}  (E_0-E)/E_0={(E0 - scalars['E']) / E0:.4e}  |F|={ch['F'][-1]:.4e}  "
-                  f"resid={resid_now:.3e} (chunk mean)  H={scalars['helicity']:+.6e}  "
+                  f"resid={scalars['resid']:.3e} (chunk mean {resid_mean:.3e})  H={scalars['helicity']:+.6e}  "
                   f"dH/|H_0|={(scalars['helicity'] - h0) / abs(h0):+.3e}  dt={ch['dt'].mean():+.3e}  "
                   f"cos min={np.nanmin(cos):+.4f}  divB={ch['div'].max():.2e}  beta_vol={scalars['beta_vol']:.3e}  "
                   f"[{wall:.0f}s steps +{t_out:.0f}s other]"
@@ -665,19 +683,18 @@ def relax(state: State, ts: TimeStepper, steps: int, chunk: int = 500, it0: int 
                      f"{np.abs(ch['res_it']).mean():.0f} max {np.abs(ch['res_it']).max()}, "
                      f"||delta||/||B|| mean {ch['res_moved'].mean():.2e}" if ts.resistive else ""),
                   flush=True)
-        if resid_now < floor_tol:
-            stop = "floor"
-        elif n_done == steps:
-            stop = "steps"
+        if n_done == steps:
+            # no rebuild follows the last chunk, so only a run without outer loops can converge here
+            stop = "converged" if scalars["resid"] < force_tol and settled is None else "steps"
         if on_chunk is not None:
             on_chunk(result(n_done, stop, wall))
-        if stop != "running":
-            if verbose and stop == "floor":
-                print(f"  [floor] chunk mean of the force residual {resid_now:.3e} below {floor_tol:.1e} at it={it}",
-                      flush=True)
-            t_out += time.perf_counter() - tq
-            break
         t_out += time.perf_counter() - tq
+        if stop != "running":
+            break
+    if verbose and stop == "converged":
+        print(f"  [converged] force residual {scalars['resid']:.3e} below {force_tol:.1e}"
+              + (" and the outer loops settled" if settled is not None else "") + f" at it={it0 + n_done}",
+              flush=True)
 
     res = result(n_done, stop, time.perf_counter() - t_arm - t_out)
     if verbose:

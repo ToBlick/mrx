@@ -51,7 +51,7 @@ pass in both. The suite is compile-bound, its XLA cache is `$MRX_DATA/cache/xla`
 | seed | `--seed/--no-seed`, `--seed.iotas`, `--seed.amplitudes`, `--seed.scale` |
 | descent | `--descent.method {newton,gradient}` (newton) |
 | newton | `--newton.penalty` (3), `--newton.tol` (0.1), `--newton.maxiter` (300), `--newton.mass-solve-tol` (1e-6) |
-| budget | `--budget.steps` (100 Newton, 2000 gradient), `--budget.chunk` (10 / 200), `--budget.floor-tol` (1e-10) |
+| budget | `--budget.steps` (100 Newton, 2000 gradient), `--budget.chunk` (10 / 200), `--budget.force-tol` (1e-8, with the outer loops settled) |
 | drive | `--drive.resistivity`, `--drive.reference`, `--drive.reference-smoothing` (0.1), `--drive.chain`, `--drive.eps` |
 | output | `--output.out`, `--output.restart` |
 

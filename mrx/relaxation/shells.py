@@ -52,6 +52,7 @@ from mrx.flux_label import enclosed_flux, flux_label
 from mrx.operators import _hodge_split
 from mrx.precision import to_working
 from mrx.relaxation.newton import atom_profiles, parallel_penalty_profile, second_variation
+from mrx.relaxation.physics import current, induction_field
 from mrx.spline_bases import SplineBasis, knot_vector
 
 
@@ -59,6 +60,12 @@ from mrx.spline_bases import SplineBasis, knot_vector
 PROFILE_DEGREE = 3
 #: The number of bins uniform in ``sqrt(s)`` on which :func:`pressure_error` compares the pressure with its target.
 ERROR_BINS = 48
+
+#: The relative residual of the shell rows (:func:`shell_residual`) below which the prescribed pressure has settled.
+#: The rows are components of the gradient of the energy less the target's work, as the force is. At the force bar
+#: (:data:`mrx.relaxation.loop.FORCE_TOL`, the squared residual 1e-8) the force is 1e-4 of ``||grad(B^2/2)||``, and the
+#: rows are held to the same relative size.
+SHELL_TOL = 1e-4
 
 #: The relative tolerance of the shells' label solve. Solved cold on the fields of a run, the label ``s`` is then
 #: within 3.1e-6 of the converged one (1e-9) at less than half its iterations: 754 to 861 against 1795 to 1909 on W7-X
@@ -189,6 +196,28 @@ def build_shells(seq, B, s_q, p_q, kappa, mass_tol, cells=None):
     # inverted on the host in float64, as the polar Gram blocks are: the block's condition (2e6 on li383 graded
     # (16,32,12)) is beyond a float32 inverse, which came out indefinite and stopped MINRES on nonpositive curvature
     return Shells(Xi, g_p, jnp.asarray(np.linalg.inv(np.asarray(D, dtype=np.float64)))), info
+
+
+@eqx.filter_jit
+def _shell_rows(seq, B, shells):
+    J = current(B, seq)
+    load = seq.even.cross_product_load_values(seq.odd.evaluate_at_quadrature(J, 1), induction_field(B, seq), 2, 1, 1)
+    return shells.velocity_t(load) + shells.g_p
+
+
+def shell_residual(seq, B, shells):
+    """The relative residual of the shell rows of the Newton step at the field ``B``, ``|r| / |g_p|``.
+
+    ``r_j = <J x H, xi_j> + g_p_j`` is the derivative of the energy less the target's work along the shell ``xi_j``,
+    the right-hand side of the shell rows (:func:`mrx.relaxation.newton.target_direction`). At a relaxed field it is
+    ``int (p* - p) f_j dV``, so ``r`` holds the moments of the pressure's miss against those of the target,
+    ``g_p_j = int p* f_j dV``. ``r = 0`` is the Galerkin condition of the shells: the pressure meets the target in
+    every moment of the profile space. The Newton step drives ``r`` to zero, unlike the error of
+    :func:`pressure_error`, which compares on finer bins than the profile space resolves and levels off at the
+    discretisation's size. The ``K - 1`` rows are on the orthonormal zero-sum combinations of the splines, so the
+    Euclidean norms of ``r`` and ``g_p`` compare the same moments."""
+    r = _shell_rows(seq, B, shells)
+    return float(jnp.linalg.norm(r) / jnp.linalg.norm(shells.g_p))
 
 
 def load_target(seq, spec, scale=1.0):
