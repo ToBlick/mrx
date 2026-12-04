@@ -4,8 +4,9 @@
     python scripts/plot_mesh.py --geometry data/wout_li383_1.4m.nc --resolution 16 32 32 --view 3d --out DIR
 
 ``--view 2d`` writes ``mesh_2d.png``, the poloidal cross-section at every plane of ``--planes``. The radial
-breakpoints are drawn as closed curves and the poloidal knots as spokes. The two innermost rings are left out, so
-the polar patch at the axis shows as one region. ``--view 3d`` writes ``mesh_3d.png``, the boundary surface over
+breakpoints are drawn as closed curves and the poloidal knots as spokes. The innermost rings that the axis functions
+take (``K + 1`` of them at axis order ``K``, the spline degree) are left out, so the polar patch at the axis shows as
+one region. ``--view 3d`` writes ``mesh_3d.png``, the boundary surface over
 ``nfp - 1`` field periods with one period cut away to look inside, and its poloidal and toroidal knot lines. Only
 the map Phi is built, no operators, so the script is quick.
 """
@@ -83,10 +84,10 @@ def main(cli):
             n_t, n_r = 400, 120
             fig, axes = plt.subplots(1, len(planes), figsize=(4.2 * len(planes), 4.4), squeeze=False,
                                      constrained_layout=True)
-            # The polar extraction (mrx.extraction_operators) merges the two innermost radial rings into three
-            # C1 basis functions, so the patch near the axis is one region, not nested rings. Those inner
+            # The polar extraction (mrx.extraction_operators) merges the radial rings 0 .. K (K the axis order)
+            # into the axis functions, so the patch near the axis is one region, not nested rings. Those inner
             # breakpoint circles are dropped and the poloidal spokes start at the first remaining ring.
-            ring_depth = 2
+            ring_depth = seq.axis_order + 1
             r_inner = float(breakpoints[min(1 + ring_depth, len(breakpoints) - 1)])
             th = np.linspace(0.0, 1.0, n_t)
             for ax, ze in zip(axes[0], planes):
