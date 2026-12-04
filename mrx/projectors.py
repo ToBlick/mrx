@@ -253,23 +253,25 @@ def _axis_projections(form, xi, theta, counts):
 
 def _polar_cochain(T_r, p, order, m):
     """The commuting restriction onto the 2-D polar axis functions of axis order ``order >= 2``
-    (:func:`~mrx.extraction_operators._core_vectors`) on ``m`` theta cells, as ``(Pi, L)``.
+    (:func:`~mrx.extraction_operators._core_vectors`) on ``m`` theta cells, as ``(Pi, L)``: Remmerswaal's polar
+    projections (arXiv:2611.09292, sec. 4.4) on the rings next to the axis.
 
     The inner coefficients of a 2-D form are those of the rings the axis functions take: a 0-form's primal rings ``0 ..
     order``, a 1-form's radial component on the derivative rings ``0 .. order - 1`` followed by its theta component on
     the primal rings ``0 .. order``, a 2-form's derivative rings ``0 .. order - 1``, each ring with ``m`` theta
     coefficients. ``Pi[d]`` maps the inner coefficients of a d-form to the coefficients of its axis functions.
     ``L[d]`` (d = 1, 2) is what the ring of radial derivative splines next to them (ring ``order``, the first of the
-    bulk) takes from the inner coefficients on top of its own.
+    bulk) takes from the inner coefficients on top of its own. The raw coefficients are kept on all other rings.
 
-    The maps form a cochain projection. They are the identity on the axis functions (``L`` vanishes there), and with
-    the raw coefficients kept on all other rings they commute with the coefficient differences: from 0-forms to
-    1-forms for every 0-form, from 1-forms to 2-forms for every 1-form whose theta component vanishes on ring 0, the
-    condition of a smooth form at the axis. A closed 1-form with a circulation around the axis (``dtheta``) is not
-    such a form, and no restriction that keeps the outer rings can commute on it, since the polar space has no
-    circulation. Where the commuting relation and the identity on the axis functions fix a map, it is fixed, and on
-    the rest it is the least squares choice in the coefficients: ``Pi[0]`` is the least squares fit of the axis
-    functions."""
+    ``Pi[0]`` and ``Pi[2]`` are the least squares fits of the axis functions. The 2-form's ring ``order`` takes the
+    rest of each theta column's radial sum, so the restriction keeps the integral of a 2-form over every wedge between
+    two theta breakpoints. The 1-form restriction is fixed by the radial homotopy ``A = G G^+ A + C^+ C A``, ``G^+``
+    and ``C^+`` the cumulative radial sums at fixed theta index: ``Pi^1 = G Pi^0 G^+ + C^+ Pi^2 C``. The maps form a
+    cochain projection. They are the identity on the axis functions, and they commute with the coefficient
+    differences from 0-forms to 1-forms for every 0-form constant in theta on ring 0, and from 1-forms to 2-forms
+    for every 1-form whose theta component vanishes on ring 0: the conditions of a smooth form at the axis. A closed
+    1-form with a circulation around the axis (``dtheta``) is not such a form, and no restriction that keeps the outer
+    rings can commute on it, since the polar space has no circulation."""
     K = order
     vectors = _core_vectors(T_r, p, K, m)
 
@@ -284,22 +286,17 @@ def _polar_cochain(T_r, p, order, m):
     Dr = np.eye(K, K + 1, 1) - np.eye(K, K + 1)
     D0 = np.vstack([np.kron(Dr, np.eye(m)), np.kron(np.eye(K + 1), Dt)])
     D1 = np.hstack([-np.kron(np.eye(K), Dt), np.kron(Dr, np.eye(m))])
-    S1 = np.delete(np.eye(len(D0)), np.arange(K * m, (K + 1) * m), axis=1)    # no theta component on ring 0
-    ring_0 = np.eye(D0.shape[1])[K * m:]          # ring K of a 0-form
-    ring_1 = np.eye(len(D0))[-m:]                 # the theta component of a 1-form on ring K
-
-    def fixed(target, U):
-        # the map with the values target on the columns of U, zero on their orthogonal complement
-        return np.hstack(target) @ np.linalg.pinv(U, rcond=1e-10)
+    below = np.kron(np.tri(K + 1, K, -1), np.eye(m))         # ring a takes the sum over the rings b < a
+    G_plus = np.hstack([below, np.zeros((len(below), (K + 1) * m))])    # a 1-form's radial component, summed
+    C_plus = np.vstack([np.zeros((K * m, K * m)), below])               # a 2-form, summed into a theta component
+    column_sum = np.kron(np.ones((1, K)), np.eye(m))         # the radial sum of each theta column
 
     def coefficients(V, X):
         return np.linalg.solve(V @ V.T, V @ X)
-    U1, U2 = np.hstack([D0, V1.T]), np.hstack([D1 @ S1, V2.T])
-    P0 = np.linalg.solve(V0 @ V0.T, V0)
-    P1 = fixed([coefficients(V1, D0 @ V0.T) @ P0, np.eye(len(V1))], U1)
-    P2 = fixed([coefficients(V2, D1 @ V1.T) @ P1 @ S1, np.eye(len(V2))], U2)
-    L1 = fixed([ring_0 @ (np.eye(len(V0.T)) - V0.T @ P0), np.zeros((m, len(V1)))], U1)
-    L2 = fixed([(ring_1 @ (np.eye(len(V1.T)) - V1.T @ P1) - Dt @ L1) @ S1, np.zeros((m, len(V2)))], U2)
+    P0, P2 = coefficients(V0, np.eye(len(V0.T))), coefficients(V2, np.eye(len(V2.T)))
+    P1 = coefficients(V1, D0 @ V0.T @ P0 @ G_plus + C_plus @ V2.T @ P2 @ D1)
+    L1 = column_sum @ np.eye(K * m, len(V1.T)) - (V0.T @ P0 @ G_plus)[K * m:]
+    L2 = column_sum @ (np.eye(len(V2.T)) - V2.T @ P2)
     return (P0, P1, P2), (None, L1, L2)
 
 
