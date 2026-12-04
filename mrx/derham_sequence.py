@@ -56,7 +56,7 @@ import numpy as np
 import mrx
 import mrx.operators as op
 from mrx.differential_forms import DifferentialForm
-from mrx.extraction_operators import (build_extraction, conforming_restriction, core_gram_inverse, dirichlet_dofs,
+from mrx.extraction_operators import (AXIS_ORDER, build_extraction, conforming_restriction, core_gram_inverse, dirichlet_dofs,
                                       gram_blocks)
 from mrx.geometry import SYMMETRIES, SequenceGeometry, map_jacobian_at
 from mrx.incidence import build_matrixfree_incidence, build_polar_derivative
@@ -98,7 +98,8 @@ class DeRhamSequence():
             decrease outward and the innermost ``axis_order + 2`` are equal. Needs uniform theta knots.
         axis_order: the polynomial degree ``K`` of the axis functions (:func:`~mrx.extraction_operators.build_extraction`):
             the 0-forms are ``C^K`` at the axis for ``K <= p``, and the axis functions take the radial rings
-            ``0 .. K``. ``1`` is the classical polar spline space.
+            ``0 .. K``. ``1`` is the classical polar spline space. The default is
+            :data:`~mrx.extraction_operators.AXIS_ORDER`.
         equilibrium: the parsed geometry file (:func:`mrx.equilibria.read_equilibrium`), kept as
             :attr:`equilibrium` for the initial conditions, or ``None``.
         tol: relative residual of every solve (:data:`mrx.precision.SOLVE_TOL` by default).
@@ -123,7 +124,7 @@ class DeRhamSequence():
             ``None`` after every :meth:`set_geometry_from_map`.
     """
 
-    def __init__(self, ns, p, *, nfp, symmetry, knots=None, theta_counts=None, axis_order=1, equilibrium=None,
+    def __init__(self, ns, p, *, nfp, symmetry, knots=None, theta_counts=None, axis_order=AXIS_ORDER, equilibrium=None,
                  tol=None, maxiter=10_000, quad_points=None):
         if symmetry not in SYMMETRIES:
             raise ValueError(f"symmetry must be one of {SYMMETRIES}, got {symmetry!r}")

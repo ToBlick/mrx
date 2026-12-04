@@ -23,7 +23,7 @@ import numpy as np
 
 import mrx
 from mrx.differential_forms import inv33
-from mrx.extraction_operators import graded_theta_counts, prolongation
+from mrx.extraction_operators import AXIS_ORDER, graded_theta_counts, prolongation
 from mrx.spline_bases import SplineBasis, knot_vector
 
 
@@ -68,7 +68,7 @@ ZETAS = ("axis-normal", "phi", "harmonic")
 
 def build_sequence(geometry, ns, p, maxiter=10_000, tol=None, nfp=None, knots=None,
                    symmetry="stellarator", graded=False, mass_atom="slab", laplacian_atom="lumping",
-                   quad_points=None, map_theta=None, zeta="axis-normal", axis_order=1):
+                   quad_points=None, map_theta=None, zeta="axis-normal", axis_order=AXIS_ORDER):
     """Build the de Rham sequence of the geometry file ``geometry`` and return it.
 
     The sequence has its map installed and its preconditioners built (``seq.operators``). The
@@ -97,7 +97,8 @@ def build_sequence(geometry, ns, p, maxiter=10_000, tol=None, nfp=None, knots=No
         graded: give each radial ring of the fields its own theta resolution, fewer cells near the axis
             (:func:`mrx.extraction_operators.graded_theta_counts`). Needs uniform theta knots.
         axis_order: the polynomial degree of the axis functions of the fields
-            (:class:`~mrx.derham_sequence.DeRhamSequence`). The map keeps axis order 1.
+            (:class:`~mrx.derham_sequence.DeRhamSequence`), by default
+            :data:`~mrx.extraction_operators.AXIS_ORDER`. The map keeps axis order 1.
         map_theta: the number of theta cells of the map, the same on every ring. The map is projected onto the
             uniform polar 0-forms with this count and written in the fields' tensor basis by dyadic knot insertion
             (:func:`mrx.extraction_operators.prolongation`), so it must be ``n_theta / 2^l``. ``None`` is
@@ -138,8 +139,8 @@ def build_sequence(geometry, ns, p, maxiter=10_000, tol=None, nfp=None, knots=No
     # the map on the uniform polar 0-forms of axis order 1 with map_theta cells in theta, the same on every ring
     m = ns[1] if map_theta is None else int(map_theta)
     map_seq = seq if counts is None and m == ns[1] and axis_order == 1 else DeRhamSequence(
-        (ns[0], m, ns[2]), p, nfp=nfp, symmetry=symmetry, knots=Ts, equilibrium=eq, tol=tol, maxiter=maxiter,
-        quad_points=quad_points)
+        (ns[0], m, ns[2]), p, nfp=nfp, symmetry=symmetry, knots=Ts, axis_order=1, equilibrium=eq, tol=tol,
+        maxiter=maxiter, quad_points=quad_points)
     # on a half-period sequence the map is projected onto the symmetry (see mrx.symmetry)
     if zeta == "axis-normal":
         # the file's own map is cut, not its spline: the cut of a spline is only C1 where a line crosses its knots

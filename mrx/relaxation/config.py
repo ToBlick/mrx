@@ -18,6 +18,7 @@ from typing import Annotated, Literal, Optional
 
 import tyro
 
+from mrx.extraction_operators import AXIS_ORDER
 from mrx.flux_label import ANISOTROPY
 from mrx.paths import data_file
 from mrx.relaxation.newton import NEWTON_MASS_SOLVE_TOL, NEWTON_MAXITER, NEWTON_PENALTY, NEWTON_TOL
@@ -64,8 +65,8 @@ class Geometry:
     """The cell boundaries in zeta, increasing from 0 to 1, instead of a uniform grid."""
     graded: bool = False
     """The graded polar space: fewer theta cells on the rings near the axis (see mrx.geometry.build_sequence)."""
-    axis_order: int = 1
-    """The polynomial degree K of the polar axis functions of the fields, at most the spline degree: the fields are C^K at the axis (see mrx.derham_sequence.DeRhamSequence). 1 is the classical C^1 polar space. The map keeps order 1."""
+    axis_order: int = AXIS_ORDER
+    """The polynomial degree K of the polar axis functions of the fields, at most the spline degree: the fields are C^K at the axis (see mrx.derham_sequence.DeRhamSequence). 1 is the classical C^1 polar space. The default is mrx.extraction_operators.AXIS_ORDER. The map keeps order 1."""
     map_theta: Optional[int] = None
     """The theta cells of the map on every ring, n_theta / 2^l. Unset, n_theta (see mrx.geometry.build_sequence)."""
     precision: Literal["float64", "float32"] = "float64"

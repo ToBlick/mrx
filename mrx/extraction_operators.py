@@ -217,6 +217,13 @@ GRADED_ASPECT = np.pi / 2
 #: and the stiffness solves keep flat counts (2026-10-20).
 GRADED_EXPONENT = 1.0 / 3.0
 
+#: The axis order of the fields' spaces unless a caller gives another: the polynomial degree ``K`` of their polar
+#: axis functions (:func:`build_extraction`). Every default of the code (:class:`~mrx.derham_sequence.DeRhamSequence`,
+#: :func:`~mrx.geometry.build_sequence`, ``relax.py --geometry.axis-order``, ``spline_gamma.py --axis-order``) is this
+#: one. A checkpoint stores its own (:func:`mrx.relaxation.loop.checkpoint_attrs`, 1 if it stores none), and the map
+#: keeps order 1.
+AXIS_ORDER = 1
+
 
 def prolongation(m, n, p, derivative):
     """The knot insertion ``R`` (shape ``(n, m)``) from the uniform periodic splines of degree ``p`` with ``m``
@@ -237,7 +244,7 @@ def prolongation(m, n, p, derivative):
     return R
 
 
-def graded_theta_counts(T_r, p, nt, order=1):
+def graded_theta_counts(T_r, p, nt, order=AXIS_ORDER):
     """The theta count of every primal radial basis function of a graded space with ``nt`` theta cells at the wall.
 
     Ring ``i`` (``r_i`` its Greville point) has at least ``nt r_i^GRADED_EXPONENT`` theta cells

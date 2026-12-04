@@ -22,7 +22,8 @@ polynomial `q` of degree `k` composed with the map:
 
 with `DeltaX_i = X_i - pole`. MRX builds the axis functions in the logical polar
 coordinates `x = r cos theta`, `y = r sin theta` instead of the map. With axis order
-`K` (`DeRhamSequence(axis_order=K)`, default 1) the 0-form axis functions are the
+`K` (`DeRhamSequence(axis_order=K)`, default `AXIS_ORDER` = 1 in
+`mrx/extraction_operators.py`) the 0-form axis functions are the
 polynomials of degree `K` in `(x, y)`, written on the radial rings `0 .. K`. Their
 number per `zeta` plane is `(K + 1)(K + 2) / 2`: 3 for the classical C^1 space. In
 `r` a power `r^n` has its exact spline coefficients for `n <= p`, so the space is
@@ -179,17 +180,26 @@ functions of a 1-form, and of the `dtheta dzeta` and `dzeta dr` parts of a
 component with radial derivative splines takes ring 0 on top of its own,
 except the part the axis functions carry. With derivative splines in theta
 that is all of ring 0. So the restriction also changes these ring-1 rows of
-the uniform space, and keeps every other row. With axis order `K >= 2` the axis
-functions take the least-squares fit to the raw coefficients of their rings, a
-projection that does not commute with the derivative at the axis.
+the uniform space, and keeps every other row.
 
-This commutes with the derivative whenever the tensor coefficients have
+With axis order `K >= 2` the restriction is a cochain projection onto the
+polynomial forms of the axis functions (`_polar_cochain`). It acts on each
+zeta layer of the rings the axis functions take, after their theta
+projection onto the count of the axis functions. The ring of radial
+derivative splines next to them, the first of the bulk, takes a term from
+these rings on top of its own. The maps are fixed by two conditions: they
+are the identity on the axis functions, and they commute with the
+differences. Where these leave a choice, the map is the least-squares one.
+The 0-form map is the least-squares fit of the axis functions.
+
+Both commute with the derivative whenever the tensor coefficients have
 the regularity of a smooth form at the axis. Ring 0 of a 0-form, and of
 the zeta part of a 1-form, does not depend on theta. Ring 0 of the theta
 part of a 1-form, and of the `dtheta dzeta` part of a 2-form, vanishes. The
 pullback of a smooth field in space has both properties. A field that
 breaks them is singular at the axis, and the identity is not claimed for
-it. On the axis functions the restriction is the identity, so
+it. The closed 1-form `dtheta` is one: it has a circulation around the axis,
+which no form of the polar space has. On the axis functions the restriction is the identity, so
 `interpolate` stays a projection.
 
 `test_derham.py` checks the identity on the graded fixture to round-off,

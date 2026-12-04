@@ -596,7 +596,7 @@ def _map_space(seq):
         bp = np.unique(np.asarray(b.T, dtype=np.float64).clip(0.0, 1.0))
         return None if b.type == "periodic" and np.allclose(np.diff(bp), bp[1] - bp[0]) else b.T
     return DeRhamSequence(seq.ns, seq.p, nfp=seq.nfp, symmetry=seq.symmetry,
-                          knots=[knots(b) for b in seq.basis_0.Lambda], quad_points=seq.quad_points)
+                          knots=[knots(b) for b in seq.basis_0.Lambda], axis_order=1, quad_points=seq.quad_points)
 
 
 def axis_normal_map(seq, position):

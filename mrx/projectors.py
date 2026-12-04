@@ -7,11 +7,13 @@ spline spaces these projections commute with the exterior derivative. The result
 polar (axis-regular) subspace the sequence works in. The function is evaluated at logical points and returns
 the logical components of the form.
 
-At the axis the restriction is the conforming projection onto the C^1 polar splines of Güçlü, Patrizi and
-Campos Pinto (arXiv:2505.15996). The three axis functions of a 0-form take the mean of the innermost ring and the
-first Fourier modes of the next one. Ring 1 of a component with radial derivative splines takes what the axis
-functions leave of ring 0. This commutes with the derivative for every form with the regularity of a smooth form at
-the axis (:func:`_axis_projections`).
+At the axis of a space of axis order 1 the restriction is the conforming projection onto the C^1 polar splines of
+Güçlü, Patrizi and Campos Pinto (arXiv:2505.15996). The three axis functions of a 0-form take the mean of the innermost
+ring and the first Fourier modes of the next one. Ring 1 of a component with radial derivative splines takes what the
+axis functions leave of ring 0 (:func:`_axis_projections`). At a higher axis order the axis functions and the first
+ring of radial derivative splines beyond them take a cochain projection of the inner rings onto the polynomial forms
+(:func:`_axis_commuting`). Both commute with the derivative for every form with the regularity of a smooth form at
+the axis.
 
 On a graded space the restriction onto a ring with fewer theta cells is the coarse ring's own projection in
 theta: interpolation at its Greville points of the tensor-product splines, or histopolation over its Greville
@@ -30,10 +32,11 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from jax import Array
+from scipy.linalg import block_diag
 
 
 import mrx
-from mrx.extraction_operators import _SURGERY, axis_blocks, get_xi, prolongation, ring_layout
+from mrx.extraction_operators import _CORE_BLOCKS, _SURGERY, _core_vectors, get_xi, prolongation, ring_layout
 from mrx.spline_bases import DerivativeSpline, SplineBasis, basis_table
 
 if TYPE_CHECKING:
@@ -248,26 +251,103 @@ def _axis_projections(form, xi, theta, counts):
     return built
 
 
-def _axis_fit(form, order, m0):
-    """The restriction of :func:`interpolate` onto the polar axis functions of axis order ``order >= 2`` of the
-    k-form space ``form`` (:func:`~mrx.extraction_operators.axis_blocks`), as groups ``(rows, cols, matrix)`` like
-    :func:`ring_projections`, for the free and the Dirichlet space alike. Per block and zeta layer it is the least
-    squares fit of the axis functions to the raw coefficients of the rings they take (primal rings ``0 .. order``,
-    derivative rings ``0 .. order - 1``), which no other row touches. So it is the identity on the axis functions,
-    a projection. Unlike the C^1 restriction of :func:`_axis_projections` it does not commute with the derivative
-    at the axis."""
+def _polar_cochain(T_r, p, order, m):
+    """The commuting restriction onto the 2-D polar axis functions of axis order ``order >= 2``
+    (:func:`~mrx.extraction_operators._core_vectors`) on ``m`` theta cells, as ``(Pi, L)``.
+
+    The inner coefficients of a 2-D form are those of the rings the axis functions take: a 0-form's primal rings ``0 ..
+    order``, a 1-form's radial component on the derivative rings ``0 .. order - 1`` followed by its theta component on
+    the primal rings ``0 .. order``, a 2-form's derivative rings ``0 .. order - 1``, each ring with ``m`` theta
+    coefficients. ``Pi[d]`` maps the inner coefficients of a d-form to the coefficients of its axis functions.
+    ``L[d]`` (d = 1, 2) is what the ring of radial derivative splines next to them (ring ``order``, the first of the
+    bulk) takes from the inner coefficients on top of its own.
+
+    The maps form a cochain projection. They are the identity on the axis functions (``L`` vanishes there), and with
+    the raw coefficients kept on all other rings they commute with the coefficient differences: from 0-forms to
+    1-forms for every 0-form, from 1-forms to 2-forms for every 1-form whose theta component vanishes on ring 0, the
+    condition of a smooth form at the axis. A closed 1-form with a circulation around the axis (``dtheta``) is not
+    such a form, and no restriction that keeps the outer rings can commute on it, since the polar space has no
+    circulation. Where the commuting relation and the identity on the axis functions fix a map, it is fixed, and on
+    the rest it is the least squares choice in the coefficients: ``Pi[0]`` is the least squares fit of the axis
+    functions."""
+    K = order
+    vectors = _core_vectors(T_r, p, K, m)
+
+    def stacked(groups, parts):
+        # the inner coefficients of the axis functions: of each component the rings in parts
+        return np.concatenate([np.concatenate([g[:, i, rings].reshape(len(g), -1) for i, rings in parts], axis=1)
+                               for g in groups])
+    V0 = stacked(vectors[0], [(0, slice(None))])
+    V1 = stacked(vectors[1], [(0, slice(0, K)), (1, slice(None))])
+    V2 = stacked(vectors[2], [(0, slice(0, K))])
+    Dt = np.roll(np.eye(m), 1, axis=1) - np.eye(m)              # c_{j+1} - c_j
+    Dr = np.eye(K, K + 1, 1) - np.eye(K, K + 1)
+    D0 = np.vstack([np.kron(Dr, np.eye(m)), np.kron(np.eye(K + 1), Dt)])
+    D1 = np.hstack([-np.kron(np.eye(K), Dt), np.kron(Dr, np.eye(m))])
+    S1 = np.delete(np.eye(len(D0)), np.arange(K * m, (K + 1) * m), axis=1)    # no theta component on ring 0
+    ring_0 = np.eye(D0.shape[1])[K * m:]          # ring K of a 0-form
+    ring_1 = np.eye(len(D0))[-m:]                 # the theta component of a 1-form on ring K
+
+    def fixed(target, U):
+        # the map with the values target on the columns of U, zero on their orthogonal complement
+        return np.hstack(target) @ np.linalg.pinv(U, rcond=1e-10)
+
+    def coefficients(V, X):
+        return np.linalg.solve(V @ V.T, V @ X)
+    U1, U2 = np.hstack([D0, V1.T]), np.hstack([D1 @ S1, V2.T])
+    P0 = np.linalg.solve(V0 @ V0.T, V0)
+    P1 = fixed([coefficients(V1, D0 @ V0.T) @ P0, np.eye(len(V1))], U1)
+    P2 = fixed([coefficients(V2, D1 @ V1.T) @ P1 @ S1, np.eye(len(V2))], U2)
+    L1 = fixed([ring_0 @ (np.eye(len(V0.T)) - V0.T @ P0), np.zeros((m, len(V1)))], U1)
+    L2 = fixed([(ring_1 @ (np.eye(len(V1.T)) - V1.T @ P1) - Dt @ L1) @ S1, np.zeros((m, len(V2)))], U2)
+    return (P0, P1, P2), (None, L1, L2)
+
+
+def _axis_commuting(form, order, theta, counts):
+    """The restriction of :func:`interpolate` onto the polar axis functions of axis order ``order >= 2`` of the k-form
+    space ``form`` and onto the ring of radial derivative splines next to them, as groups ``(rows, cols, matrix)`` like
+    :func:`ring_projections`, per ``dirichlet``.
+
+    Per block of axis functions (:data:`~mrx.extraction_operators._CORE_BLOCKS`) and zeta layer it is the 2-D cochain
+    projection of :func:`_polar_cochain`, taken after the theta projection of the inner rings onto the theta count of
+    the axis functions (:func:`_theta_projection`), which commutes with the theta difference. The same on every zeta
+    layer, it commutes with the zeta difference too. So it commutes with the derivative for every form whose tensor
+    coefficients meet the conditions of a smooth form at the axis of :func:`_axis_projections`, and it is the identity
+    on the axis functions."""
+    K = order
+    m = theta.n if counts is None else int(counts[K + 1])
+    Pi, L = _polar_cochain(np.asarray(form.Lambda[0].T), theta.p, K, m)
     offsets = np.cumsum([0] + [math.prod(s) for s in form.shape])
-    groups, row0 = [], 0
-    for comps, functions, nz in axis_blocks(form, order, m0):
-        rings = [range(order) if 0 in form.derivative_axes(c) else range(order + 1) for c, _ in comps]
-        cols = np.concatenate([offsets[c] + np.ravel_multi_index(
-            (a, np.arange(form.shape[c][1])[:, None], np.arange(nz)[None, :]), form.shape[c])
-            for (c, _), rs in zip(comps, rings) for a in rs])
-        V = np.stack([np.concatenate([fine[list(rs)].ravel() for fine, rs in zip(v, rings)]) for v in functions])
-        groups.append((row0 + np.arange(len(V))[:, None] * nz + np.arange(nz)[None, :], cols,
-                       np.linalg.solve(V @ V.T, V)))
-        row0 += len(V) * nz
-    return {False: groups, True: groups}
+
+    def raw(c, a):
+        nt, nz = form.shape[c][1], form.shape[c][2]
+        return offsets[c] + np.ravel_multi_index((a, np.arange(nt)[:, None], np.arange(nz)[None, :]), form.shape[c])
+
+    core, coupling, row0 = [], [], 0
+    for degree, comps in _CORE_BLOCKS[form.k]:
+        nz = form.shape[comps[0][0]][2]
+        cols, blocks = [], []
+        for c, sign in comps:
+            rho = sign * _theta_projection(theta, m, 1 in form.derivative_axes(c))
+            for a in range(K) if 0 in form.derivative_axes(c) else range(K + 1):
+                cols.append(raw(c, a))
+                blocks.append(rho)
+        cols, rho_in = np.concatenate(cols), block_diag(*blocks)
+        n = len(Pi[degree])
+        core.append((row0 + np.arange(n)[:, None] * nz + np.arange(nz)[None, :], cols, Pi[degree] @ rho_in))
+        row0 += n * nz
+        if degree > 0:
+            # the block's first component has radial derivative splines, its ring K is the first of the bulk
+            c, sign = comps[0]
+            rho = _theta_projection(theta, m, 1 in form.derivative_axes(c))
+            coupling.append((c, np.concatenate([raw(c, K), cols]), np.hstack([rho, sign * L[degree] @ rho_in])))
+
+    built = {}
+    for dirichlet in (False, True):
+        first = {c: (f, nz) for c, a, _, _, f, nz in ring_layout(form, dirichlet, counts, K) if a == K}
+        built[dirichlet] = core + [(first[c][0] + np.arange(m)[:, None] * first[c][1] + np.arange(first[c][1])[None, :],
+                                    cols, matrix) for c, cols, matrix in coupling]
+    return built
 
 
 def ring_projections(seq):
@@ -275,9 +355,9 @@ def ring_projections(seq):
     ``(rows, cols, matrix)``. The DoFs ``rows`` (shape ``(g, m, n_z)``) of ``g`` rings with ``m`` basis functions per
     zeta layer take ``matrix @ c[cols]`` of the raw coefficients ``c``, ``cols`` of shape ``(g, n_cols, n_z)``.
 
-    The axis functions and the ring of radial derivative splines next to them take :func:`_axis_projections`. On a
-    graded space every other ring with fewer theta cells than the wall takes the coarse theta projection of its raw
-    coefficients (:func:`_theta_projection`). A ring of radial derivative splines and primal theta splines between
+    The axis functions and the ring of radial derivative splines next to them take :func:`_axis_projections` (axis
+    order 1) or :func:`_axis_commuting`. On a graded space every other ring with fewer theta cells than the wall takes
+    the coarse theta projection of its raw coefficients (:func:`_theta_projection`). A ring of radial derivative splines and primal theta splines between
     primal rings of ``m_in < m_out`` cells (k = 1, 2) also takes the correction :func:`_jump_correction` of the theta
     derivative on its inner primal ring, so that the restriction commutes with the radial difference. All other
     rings keep their raw coefficients and are left out. The restriction commutes with the reflection
@@ -290,7 +370,8 @@ def ring_projections(seq):
         c_jump, c_partner, sign = _JUMP_PARTNER.get(k, (None, None, 0.0))
         K = seq.axis_order
         m0 = theta.n if counts is None else counts[K + 1]
-        axis = _axis_projections(form, get_xi(m0, seq.p), theta, counts) if K == 1 else _axis_fit(form, K, m0)
+        axis = (_axis_projections(form, get_xi(m0, seq.p), theta, counts) if K == 1 else
+                _axis_commuting(form, K, theta, counts))
 
         def raw(c, a):
             nt, nz = form.shape[c][1], form.shape[c][2]
@@ -301,7 +382,7 @@ def ring_projections(seq):
             records = () if counts is None else ring_layout(form, dirichlet, counts, K)
             for c, a, m, derivative, first, nz in records:
                 m_in = counts[a] if c == c_jump else m
-                if (m == theta.n and m_in == m) or (K == 1 and a == 1 and 0 in form.derivative_axes(c)):
+                if (m == theta.n and m_in == m) or (a == K and 0 in form.derivative_axes(c)):
                     continue
                 rows = first + np.arange(m)[:, None] * nz + np.arange(nz)[None, :]
                 cols = raw(c, a) if m_in == m else np.concatenate([raw(c, a), raw(c_partner, a)])
