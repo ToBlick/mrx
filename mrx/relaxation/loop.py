@@ -474,6 +474,7 @@ def write_checkpoint(path: str, state: State, step: int, seq: DeRhamSequence) ->
         fh.attrs["graded"] = seq.theta_counts is not None
         fh.attrs["theta_counts"] = _theta_counts(seq)
         fh.attrs["map_theta"] = int(seq.map_theta)
+        fh.attrs["axis_order"] = int(seq.axis_order)
         for name, bp in zip(_AXES, _breakpoints(seq)):
             fh.attrs[f"knots_{name}"] = bp
         for keypath, leaf in leaves:
@@ -496,9 +497,9 @@ def _theta_counts(seq):
 
 def checkpoint_attrs(path: str) -> dict:
     """Return the discretisation stored in a checkpoint as :func:`mrx.geometry.build_sequence` keywords (``ns``,
-    ``p``, ``knots``, ``symmetry``, ``graded``, ``map_theta``), together with ``nfp`` and ``step``. A checkpoint
-    written before the graded flag was stored is on a uniform space, one written before ``map_theta`` was stored has
-    the map on ``n_theta`` cells."""
+    ``p``, ``knots``, ``symmetry``, ``graded``, ``map_theta``, ``axis_order``), together with ``nfp`` and ``step``.
+    A checkpoint written before the graded flag was stored is on a uniform space, one written before ``map_theta`` was
+    stored has the map on ``n_theta`` cells, one written before ``axis_order`` was stored has axis order 1."""
     with h5py.File(path, "r") as fh:
         a = dict(fh.attrs)
 
@@ -510,7 +511,8 @@ def checkpoint_attrs(path: str) -> dict:
     return dict(ns=tuple(int(v) for v in a["resolution"]), p=int(a["degree"]),
                 knots=[breakpoints(name) for name in _AXES],
                 symmetry=str(a["symmetry"]), graded=bool(a.get("graded", False)),
-                map_theta=int(a.get("map_theta", a["resolution"][1])), nfp=int(a["nfp"]), step=int(a["step"]))
+                map_theta=int(a.get("map_theta", a["resolution"][1])), axis_order=int(a.get("axis_order", 1)),
+                nfp=int(a["nfp"]), step=int(a["step"]))
 
 
 def check_checkpoint(path: str, seq: DeRhamSequence) -> None:
@@ -522,20 +524,21 @@ def check_checkpoint(path: str, seq: DeRhamSequence) -> None:
     with h5py.File(path, "r") as fh:
         a = dict(fh.attrs)
     stored = (tuple(int(v) for v in a["resolution"]), int(a["degree"]), int(a["nfp"]), str(a["symmetry"]),
-              bool(a.get("graded", False)), int(a.get("map_theta", a["resolution"][1])))
+              bool(a.get("graded", False)), int(a.get("map_theta", a["resolution"][1])), int(a.get("axis_order", 1)))
     # a float32 sequence holds its breakpoints rounded to float32, so the two precisions agree to that spacing
     same_knots = all(np.allclose(a[f"knots_{name}"], bp, rtol=0.0, atol=np.finfo(np.float32).eps)
                      if a[f"knots_{name}"].shape == bp.shape else False for name, bp in zip(_AXES, _breakpoints(seq)))
     counts, stored_counts = _theta_counts(seq), a.get("theta_counts")
     same_counts = stored_counts is None or np.array_equal(stored_counts, counts)
     graded = seq.theta_counts is not None
-    if stored != (tuple(seq.ns), seq.p, seq.nfp, seq.symmetry, graded, seq.map_theta) or not same_knots \
+    if stored != (tuple(seq.ns), seq.p, seq.nfp, seq.symmetry, graded, seq.map_theta, seq.axis_order) or not same_knots \
             or not same_counts:
         mismatch = (("" if same_knots else " with other knots")
                     + ("" if same_counts else f" with ring counts {stored_counts.tolist()} against {counts.tolist()}"))
         raise ValueError(f"{path}: written on {stored[0]} p={stored[1]} nfp={stored[2]} {stored[3]} graded={stored[4]}"
-                         f" map_theta={stored[5]}{mismatch}, the sequence is {tuple(seq.ns)} p={seq.p} "
-                         f"nfp={seq.nfp} {seq.symmetry} graded={graded} map_theta={seq.map_theta}")
+                         f" map_theta={stored[5]} axis_order={stored[6]}{mismatch}, the sequence is {tuple(seq.ns)} "
+                         f"p={seq.p} nfp={seq.nfp} {seq.symmetry} graded={graded} map_theta={seq.map_theta} "
+                         f"axis_order={seq.axis_order}")
 
 
 def read_field(path: str, seq: DeRhamSequence) -> tuple[jnp.ndarray, int]:
