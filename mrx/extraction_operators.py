@@ -217,14 +217,6 @@ GRADED_ASPECT = np.pi / 2
 #: and the stiffness solves keep flat counts (2026-10-20).
 GRADED_EXPONENT = 1.0 / 3.0
 
-#: The axis order of the fields' spaces unless a caller gives another: the polynomial degree ``K`` of their polar
-#: axis functions (:func:`build_extraction`). Every default of the code (:class:`~mrx.derham_sequence.DeRhamSequence`,
-#: :func:`~mrx.geometry.build_sequence`, ``relax.py --geometry.axis-order``, ``spline_gamma.py --axis-order``) is this
-#: one. A checkpoint stores its own (:func:`mrx.relaxation.loop.checkpoint_attrs`, 1 if it stores none), and the map
-#: keeps order 1.
-AXIS_ORDER = 1
-
-
 def prolongation(m, n, p, derivative):
     """The knot insertion ``R`` (shape ``(n, m)``) from the uniform periodic splines of degree ``p`` with ``m``
     cells to those with ``n = m 2^l`` cells: ``B^m_J = sum_j R[j, J] B^n_j``. With ``derivative`` it acts on the
@@ -244,15 +236,17 @@ def prolongation(m, n, p, derivative):
     return R
 
 
-def graded_theta_counts(T_r, p, nt, order=AXIS_ORDER):
+def graded_theta_counts(T_r, p, nt, order=None):
     """The theta count of every primal radial basis function of a graded space with ``nt`` theta cells at the wall.
 
     Ring ``i`` (``r_i`` its Greville point) has at least ``nt r_i^GRADED_EXPONENT`` theta cells
     (:data:`GRADED_EXPONENT`), or a theta width ``2 pi r_i / m`` of at most :data:`GRADED_ASPECT` times its smallest
     radial cell if that asks for more. ``m`` is the coarsest count (``nt / 2^l``, at least :data:`GRADED_THETA_MIN`)
     times the smallest power of two that reaches this, at most ``nt``, and does not decrease outward. The rings
-    ``0 .. order`` carry the polar axis functions of axis order ``order``. They share the count of the first bulk
-    ring ``order + 1``, so the axis functions are not coarser than the ring next to them."""
+    ``0 .. order`` carry the polar axis functions of axis order ``order`` (``None``: the spline degree ``p``, the
+    default of :class:`~mrx.derham_sequence.DeRhamSequence`). They share the count of the first bulk ring
+    ``order + 1``, so the axis functions are not coarser than the ring next to them."""
+    order = p if order is None else order
     T_r = np.asarray(T_r)
     m_min = nt
     while m_min % 2 == 0 and m_min // 2 >= GRADED_THETA_MIN:

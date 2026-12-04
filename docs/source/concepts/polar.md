@@ -22,8 +22,8 @@ polynomial `q` of degree `k` composed with the map:
 
 with `DeltaX_i = X_i - pole`. MRX builds the axis functions in the logical polar
 coordinates `x = r cos theta`, `y = r sin theta` instead of the map. With axis order
-`K` (`DeRhamSequence(axis_order=K)`, default `AXIS_ORDER` = 1 in
-`mrx/extraction_operators.py`) the 0-form axis functions are the
+`K` (`DeRhamSequence(axis_order=K)`, by default the spline degree `p`, the polar
+order `r = p` of Remmerswaal's high-order polar complex) the 0-form axis functions are the
 polynomials of degree `K` in `(x, y)`, written on the radial rings `0 .. K`. Their
 number per `zeta` plane is `(K + 1)(K + 2) / 2`: 3 for the classical C^1 space. In
 `r` a power `r^n` has its exact spline coefficients for `n <= p`, so the space is
