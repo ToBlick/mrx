@@ -98,7 +98,8 @@ def build_sequence(geometry, ns, p, maxiter=10_000, tol=None, nfp=None, knots=No
             (:func:`mrx.extraction_operators.graded_theta_counts`). Needs uniform theta knots.
         axis_order: the polynomial degree of the axis functions of the fields
             (:class:`~mrx.derham_sequence.DeRhamSequence`), by default
-            :data:`~mrx.extraction_operators.AXIS_ORDER`. The map keeps axis order 1.
+            :data:`~mrx.extraction_operators.AXIS_ORDER`. The map is projected onto the 0-forms of the same axis
+            order, so that ``DPhi`` is as smooth at the axis as the fields.
         map_theta: the number of theta cells of the map, the same on every ring. The map is projected onto the
             uniform polar 0-forms with this count and written in the fields' tensor basis by dyadic knot insertion
             (:func:`mrx.extraction_operators.prolongation`), so it must be ``n_theta / 2^l``. ``None`` is
@@ -136,10 +137,10 @@ def build_sequence(geometry, ns, p, maxiter=10_000, tol=None, nfp=None, knots=No
         counts = graded_theta_counts(np.asarray(T_r), p, ns[1], axis_order)
     seq = DeRhamSequence(ns, p, nfp=nfp, symmetry=symmetry, knots=Ts, theta_counts=counts, axis_order=axis_order,
                          equilibrium=eq, tol=tol, maxiter=maxiter, quad_points=quad_points)
-    # the map on the uniform polar 0-forms of axis order 1 with map_theta cells in theta, the same on every ring
+    # the map on the uniform polar 0-forms of the fields' axis order with map_theta cells in theta on every ring
     m = ns[1] if map_theta is None else int(map_theta)
-    map_seq = seq if counts is None and m == ns[1] and axis_order == 1 else DeRhamSequence(
-        (ns[0], m, ns[2]), p, nfp=nfp, symmetry=symmetry, knots=Ts, axis_order=1, equilibrium=eq, tol=tol,
+    map_seq = seq if counts is None and m == ns[1] else DeRhamSequence(
+        (ns[0], m, ns[2]), p, nfp=nfp, symmetry=symmetry, knots=Ts, axis_order=axis_order, equilibrium=eq, tol=tol,
         maxiter=maxiter, quad_points=quad_points)
     # on a half-period sequence the map is projected onto the symmetry (see mrx.symmetry)
     if zeta == "axis-normal":

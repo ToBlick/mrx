@@ -120,6 +120,8 @@ class DeRhamSequence():
         geometry: the installed geometry (:meth:`set_geometry_from_map`), ``None`` before the first map.
         map_theta: the theta cells of the installed map, the same on every ring (``n_theta`` unless
             :func:`mrx.geometry.build_sequence` was given another).
+        map_axis_order: the axis order of the installed map's 0-form space, the axis order of the fields unless a
+            map of another order was read from a checkpoint (:func:`mrx.relaxation.mesh_motion.install_checkpoint_map`).
         operators: the preconditioners and harmonic forms (:meth:`build_preconditioners`),
             ``None`` after every :meth:`set_geometry_from_map`.
     """
@@ -147,6 +149,8 @@ class DeRhamSequence():
         self.theta_counts = None if theta_counts is None else tuple(int(m) for m in theta_counts)
         #: the polynomial degree of the axis functions
         self.axis_order = int(axis_order)
+        #: the axis order of the installed map, that of the fields unless a checkpoint's map has another
+        self.map_axis_order = self.axis_order
         K = self.axis_order
         m_core = self.ns[1] if self.theta_counts is None else self.theta_counts[K + 1]
         if not 1 <= K < self.ns[0] - 2 or m_core <= max(self.p, 2 * K):

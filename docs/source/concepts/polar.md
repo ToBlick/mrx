@@ -71,7 +71,7 @@ graded space gives each radial ring of basis functions its own uniform
 periodic theta space, with fewer cells near the axis.
 `build_sequence(..., graded=True)` turns it on. The fields live on the graded
 space. The map lives on the uniform polar space with `map_theta` theta cells on
-every ring (default `n_theta`), written in the fields' basis by knot insertion,
+every ring (default `n_theta`) and the fields' axis order, written in the fields' basis by knot insertion,
 because a map on the graded space would change its metric where the count
 changes. The CFL weights of the relaxation loop
 (`logical_cfl_weights`) take the theta cell of the finest ring active at
@@ -136,6 +136,10 @@ so `div B` is conserved to round-off.
 - The map fit (`mrx.equilibria.build_map`) solves on the tensor space and
   restricts onto the extracted space by the coefficient fit `(E E^T)^-1 E`
   (`seq.conforming`), so the axis of a fitted map is one point per `zeta`.
+  The map's 0-forms have the axis order of the fields, so `DPhi` is `C^(K-1)`
+  at the axis and the physical fields keep the regularity of the logical
+  ones. A checkpoint stores the map's order with the map (`write_map`), and a
+  map read from one keeps its order through the moves of the mesh.
   On a graded space this fit also inverts the blocks `R^T R`. Interpolation
   restricts differently, see section 6.
 - On a graded space the atoms have one tensor-product block per component
