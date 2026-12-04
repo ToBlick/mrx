@@ -68,7 +68,7 @@ ZETAS = ("axis-normal", "phi", "harmonic")
 
 def build_sequence(geometry, ns, p, maxiter=10_000, tol=None, nfp=None, knots=None,
                    symmetry="stellarator", graded=False, mass_atom="slab", laplacian_atom="lumping",
-                   quad_points=None, map_theta=None, zeta="axis-normal"):
+                   quad_points=None, map_theta=None, zeta="axis-normal", axis_order=1):
     """Build the de Rham sequence of the geometry file ``geometry`` and return it.
 
     The sequence has its map installed and its preconditioners built (``seq.operators``). The
@@ -96,6 +96,8 @@ def build_sequence(geometry, ns, p, maxiter=10_000, tol=None, nfp=None, knots=No
             (see :meth:`~mrx.derham_sequence.DeRhamSequence.build_preconditioners`).
         graded: give each radial ring of the fields its own theta resolution, fewer cells near the axis
             (:func:`mrx.extraction_operators.graded_theta_counts`). Needs uniform theta knots.
+        axis_order: the polynomial degree of the axis functions of the fields
+            (:class:`~mrx.derham_sequence.DeRhamSequence`). The map keeps axis order 1.
         map_theta: the number of theta cells of the map, the same on every ring. The map is projected onto the
             uniform polar 0-forms with this count and written in the fields' tensor basis by dyadic knot insertion
             (:func:`mrx.extraction_operators.prolongation`), so it must be ``n_theta / 2^l``. ``None`` is
@@ -130,12 +132,12 @@ def build_sequence(geometry, ns, p, maxiter=10_000, tol=None, nfp=None, knots=No
     counts = None
     if graded:
         T_r = Ts[0] if Ts[0] is not None else SplineBasis(ns[0], p, "clamped").T
-        counts = graded_theta_counts(np.asarray(T_r), p, ns[1])
-    seq = DeRhamSequence(ns, p, nfp=nfp, symmetry=symmetry, knots=Ts, theta_counts=counts, equilibrium=eq, tol=tol,
-                         maxiter=maxiter, quad_points=quad_points)
-    # the map on the uniform polar 0-forms with map_theta cells in theta, the same on every ring
+        counts = graded_theta_counts(np.asarray(T_r), p, ns[1], axis_order)
+    seq = DeRhamSequence(ns, p, nfp=nfp, symmetry=symmetry, knots=Ts, theta_counts=counts, axis_order=axis_order,
+                         equilibrium=eq, tol=tol, maxiter=maxiter, quad_points=quad_points)
+    # the map on the uniform polar 0-forms of axis order 1 with map_theta cells in theta, the same on every ring
     m = ns[1] if map_theta is None else int(map_theta)
-    map_seq = seq if counts is None and m == ns[1] else DeRhamSequence(
+    map_seq = seq if counts is None and m == ns[1] and axis_order == 1 else DeRhamSequence(
         (ns[0], m, ns[2]), p, nfp=nfp, symmetry=symmetry, knots=Ts, equilibrium=eq, tol=tol, maxiter=maxiter,
         quad_points=quad_points)
     # on a half-period sequence the map is projected onto the symmetry (see mrx.symmetry)

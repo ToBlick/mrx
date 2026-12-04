@@ -33,7 +33,7 @@ from jax import Array
 
 
 import mrx
-from mrx.extraction_operators import _SURGERY, prolongation, ring_layout
+from mrx.extraction_operators import _SURGERY, axis_blocks, get_xi, prolongation, ring_layout
 from mrx.spline_bases import DerivativeSpline, SplineBasis, basis_table
 
 if TYPE_CHECKING:
@@ -248,6 +248,28 @@ def _axis_projections(form, xi, theta, counts):
     return built
 
 
+def _axis_fit(form, order, m0):
+    """The restriction of :func:`interpolate` onto the polar axis functions of axis order ``order >= 2`` of the
+    k-form space ``form`` (:func:`~mrx.extraction_operators.axis_blocks`), as groups ``(rows, cols, matrix)`` like
+    :func:`ring_projections`, for the free and the Dirichlet space alike. Per block and zeta layer it is the least
+    squares fit of the axis functions to the raw coefficients of the rings they take (primal rings ``0 .. order``,
+    derivative rings ``0 .. order - 1``), which no other row touches. So it is the identity on the axis functions,
+    a projection. Unlike the C^1 restriction of :func:`_axis_projections` it does not commute with the derivative
+    at the axis."""
+    offsets = np.cumsum([0] + [math.prod(s) for s in form.shape])
+    groups, row0 = [], 0
+    for comps, functions, nz in axis_blocks(form, order, m0):
+        rings = [range(order) if 0 in form.derivative_axes(c) else range(order + 1) for c, _ in comps]
+        cols = np.concatenate([offsets[c] + np.ravel_multi_index(
+            (a, np.arange(form.shape[c][1])[:, None], np.arange(nz)[None, :]), form.shape[c])
+            for (c, _), rs in zip(comps, rings) for a in rs])
+        V = np.stack([np.concatenate([fine[list(rs)].ravel() for fine, rs in zip(v, rings)]) for v in functions])
+        groups.append((row0 + np.arange(len(V))[:, None] * nz + np.arange(nz)[None, :], cols,
+                       np.linalg.solve(V @ V.T, V)))
+        row0 += len(V) * nz
+    return {False: groups, True: groups}
+
+
 def ring_projections(seq):
     """The restriction of :func:`interpolate` away from the coefficients it keeps, per ``(k, dirichlet)``, as groups
     ``(rows, cols, matrix)``. The DoFs ``rows`` (shape ``(g, m, n_z)``) of ``g`` rings with ``m`` basis functions per
@@ -266,7 +288,9 @@ def ring_projections(seq):
     for k, form in enumerate((seq.basis_0, seq.basis_1, seq.basis_2, seq.basis_3)):
         offsets = np.cumsum([0] + [math.prod(s) for s in form.shape])
         c_jump, c_partner, sign = _JUMP_PARTNER.get(k, (None, None, 0.0))
-        axis = _axis_projections(form, seq._xi(), theta, counts)
+        K = seq.axis_order
+        m0 = theta.n if counts is None else counts[K + 1]
+        axis = _axis_projections(form, get_xi(m0, seq.p), theta, counts) if K == 1 else _axis_fit(form, K, m0)
 
         def raw(c, a):
             nt, nz = form.shape[c][1], form.shape[c][2]
@@ -274,10 +298,10 @@ def ring_projections(seq):
 
         for dirichlet in (False, True):
             groups = {}
-            records = () if counts is None else ring_layout(form, dirichlet, counts)
+            records = () if counts is None else ring_layout(form, dirichlet, counts, K)
             for c, a, m, derivative, first, nz in records:
                 m_in = counts[a] if c == c_jump else m
-                if (m == theta.n and m_in == m) or (a == 1 and 0 in form.derivative_axes(c)):
+                if (m == theta.n and m_in == m) or (K == 1 and a == 1 and 0 in form.derivative_axes(c)):
                     continue
                 rows = first + np.arange(m)[:, None] * nz + np.arange(nz)[None, :]
                 cols = raw(c, a) if m_in == m else np.concatenate([raw(c, a), raw(c_partner, a)])

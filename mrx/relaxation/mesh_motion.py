@@ -585,9 +585,9 @@ def _cut(position, plane_map, x):
 
 
 def _map_space(seq):
-    """The sequence of the map of ``seq``: ``seq`` itself, or on a graded space the same mesh with every ring's theta
-    count, on which :func:`mrx.geometry.build_sequence` builds the map."""
-    if seq.theta_counts is None:
+    """The sequence of the map of ``seq``: ``seq`` itself, or on a graded space or one of axis order above 1 the same
+    mesh with every ring's theta count and axis order 1, on which :func:`mrx.geometry.build_sequence` builds the map."""
+    if seq.theta_counts is None and seq.axis_order == 1:
         return seq
     from mrx.derham_sequence import DeRhamSequence
 

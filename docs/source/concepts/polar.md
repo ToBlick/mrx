@@ -20,35 +20,46 @@ polynomial `q` of degree `k` composed with the map:
 | C^0 | `c_0(theta) = q_0` | 1 |
 | C^1 | `c_1(theta) = q_0 + q_1 . DeltaX_1(theta)` | 3 |
 
-with `DeltaX_i = X_i - pole`. MRX uses C^1: rings 0 and 1 are replaced by three
-polar functions in barycentric form. `get_xi(nt, p)`
-(`mrx/extraction_operators.py`) returns their weights on the two rings, an
-array `xi` of shape `(3, 2, nt)`: the barycentric coordinates of the ring-1
-control points, on the unit circle at the centres of the periodic splines,
-with respect to an equilateral control triangle (Toshniwal et al., CMAME
-2017). The weights lie in `[0, 1]` and sum to one, so constants are exact,
-and the three functions map onto each other under `theta -> -theta`, which the
-stellarator symmetry needs.
+with `DeltaX_i = X_i - pole`. MRX builds the axis functions in the logical polar
+coordinates `x = r cos theta`, `y = r sin theta` instead of the map. With axis order
+`K` (`DeRhamSequence(axis_order=K)`, default 1) the 0-form axis functions are the
+polynomials of degree `K` in `(x, y)`, written on the radial rings `0 .. K`. Their
+number per `zeta` plane is `(K + 1)(K + 2) / 2`: 3 for the classical C^1 space. In
+`r` a power `r^n` has its exact spline coefficients for `n <= p`, so the space is
+`C^K` at the pole for `K <= p`. A higher power is interpolated by the splines from
+ring `p + 1` on. In `theta` the trigonometric factors are sampled, a primal
+coefficient at the centre of its spline and a derivative coefficient as the
+integral between two centres. So the jets are exact only up to this sampling, as
+for any polar spline of fixed degree (exact C^2 needs a higher angular degree,
+Toshniwal et al., CMAME 2017). The centres are symmetric, so each axis function is
+even or odd under `theta -> -theta`, which the stellarator symmetry needs.
+Axis order 1 keeps the basis of `get_xi(nt, p)`: the barycentric coordinates of the
+ring-1 control points in an equilateral triangle (Toshniwal et al.). It spans the
+same spaces as the order-1 polynomials.
 
 ## 2. The extraction
 
-`build_extraction(form, xi, dirichlet, counts)` returns the extraction of a
+`build_extraction(form, dirichlet, counts, order)` returns the extraction of a
 k-form space and its core rows, the rows that fuse raw DoFs. `counts` are the
-theta counts of a graded space (section 3), `None` on a uniform one. With
-`o = 1` under Dirichlet and `0` otherwise:
+theta counts of a graded space (section 3), `None` on a uniform one. The axis
+functions of the 2-D k-forms are the polynomial forms of degree `K - k`:
 
-| k | extracted layout |
-|---|---|
-| 0 | `3 n_z` polar rows, then the bulk rings `2 .. n_r-1-o` |
-| 1 | `2 n_z` theta-surgery rows, `3 n_z` zeta-surgery rows, then the `r`, `theta`, `zeta` bulk components |
-| 2 | `2 n_z` surgery rows in the first component, then the bulk |
-| 3 | no fused rows, the bulk rings `1 .. n_r-2` |
+| 2-D form | axis functions | per `zeta` plane | radial rings |
+|---|---|---|---|
+| 0 | `P_K` | `(K+1)(K+2)/2` | `0 .. K` |
+| 1 | gradients of `P_K` and `q (x dy - y dx)`, `q` in `P_{K-2}` | `K (K+1)` | `0 .. K-1` in `r`, `0 .. K` in `theta` |
+| 2 | `q dx dy`, `q` in `P_{K-2}` | `K (K-1) / 2` | `0 .. K-1` |
 
-The fused rows carry the `xi` weights (k = 0) and their radial and angular
-differences (k = 1, 2), so `E E^T != I` for k = 0, 1, 2. On a uniform space
-every bulk row selects one raw DoF and `E_3 E_3^T = I`.
-`ring_layout(form, dirichlet, counts)` numbers the bulk rows by component,
-radial ring, theta and zeta index.
+In 3-D each 2-D block is taken times every `zeta` function: the 1-forms have the
+2-D 1-form block and the 2-D 0-form block (the `zeta` component), the 2-forms the
+2-D 1-form block (rotated) and the 2-D 2-form block, the 3-forms the 2-D 2-form
+block. Both samplings commute with the differences, so the derivative of an axis
+function is an axis function of the next space plus a piece on the first bulk
+ring, and the complex stays exact for every `K`. The bulk rings follow, from ring
+`K + 1` (ring `K` for a component with derivative splines in `r`). With Dirichlet
+conditions the last primal ring is dropped. On a uniform space every bulk row
+selects one raw DoF. `ring_layout(form, dirichlet, counts, order)` numbers the
+bulk rows by component, radial ring, theta and zeta index.
 
 ## 3. Graded theta resolution
 
@@ -71,9 +82,9 @@ knots alone. A ring at radius `r` has at least `n_theta r^(1/3)` theta cells
 times its smallest radial cell. Each count is the coarsest count times the
 smallest power of two that meets both. The coarsest is `n_theta / 2^l`, the
 smallest such count not below `GRADED_THETA_MIN` (8). The counts never decrease
-outward. The three innermost rings carry the polar axis functions and take the
-count of the third, so the axis functions are not coarser than the ring next to
-them.
+outward. The rings `0 .. K` carry the polar axis functions of axis order `K`
+and take the count of the first bulk ring `K + 1`, so the axis functions are not
+coarser than the ring next to them.
 
 The exponent 1/3 is what keeps the order. With `n_theta r` the rings near the
 axis keep their opening angle under refinement, and a spline on a cell with a
@@ -168,7 +179,9 @@ functions of a 1-form, and of the `dtheta dzeta` and `dzeta dr` parts of a
 component with radial derivative splines takes ring 0 on top of its own,
 except the part the axis functions carry. With derivative splines in theta
 that is all of ring 0. So the restriction also changes these ring-1 rows of
-the uniform space, and keeps every other row.
+the uniform space, and keeps every other row. With axis order `K >= 2` the axis
+functions take the least-squares fit to the raw coefficients of their rings, a
+projection that does not commute with the derivative at the axis.
 
 This commutes with the derivative whenever the tensor coefficients have
 the regularity of a smooth form at the axis. Ring 0 of a 0-form, and of
