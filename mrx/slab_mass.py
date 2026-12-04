@@ -130,8 +130,8 @@ def _layout(E, shapes, rows, records, groups=GROUPS):
 
 
 def _probe(apply, idx, sizes, n, info, w):
-    """The blocks of the slab matrices of one group, from colored unit vectors: slabs ``ncz >= 5`` apart and blocks 5
-    apart in one probe, one column position at a time. The result is the pair of functions ``s -> D[:, s]`` and
+    """The blocks of the slab matrices of one group, from colored unit vectors: slabs at least 5 apart
+    (:func:`_slab_colors`) and blocks 5 apart in one probe, one column position at a time. The result is the pair of functions ``s -> D[:, s]`` and
     ``s -> Lo[:, s]`` that return the diagonal block and the sub-diagonal block (block ``s`` against ``s - 1``) of
     radial block ``s`` of every slab, dense with shape ``(n_slabs, b, b)``, ``D`` symmetrised and with unit padding.
 
@@ -141,7 +141,6 @@ def _probe(apply, idx, sizes, n, info, w):
     below them couple to whole rings and are kept dense, ``n_slabs nd b^2`` numbers. Raises if the slab blocks are not
     block tridiagonal or if the mass reaches beyond the band."""
     nz, ns, b = idx.shape
-    ncz = next(c for c in range(5, nz + 1) if nz % c == 0)
     idx_p = jnp.asarray(np.concatenate([idx, np.full((nz, 1, b), n)], axis=1))     # block ns: padding only
     nsel = -(-ns // 5)
     nd = int(np.flatnonzero(info[2][idx[0]].any(-1)).max(initial=-1)) + 1
@@ -160,8 +159,8 @@ def _probe(apply, idx, sizes, n, info, w):
     Lo = jnp.zeros((nz, ns, b, tables[1].shape[-1]))
     Dd, Lod = jnp.zeros((nz, nd, b, b)), jnp.zeros((nz, nd, b, b))
     dropped = far = 0.0
-    for cz in range(ncz):
-        js = jnp.asarray(np.arange(cz, nz, ncz))
+    for js in _slab_colors(nz):
+        js = jnp.asarray(js)
         for cs in range(5):
             ss = np.arange(cs, ns, 5)
             ss = jnp.asarray(np.concatenate([ss, np.full(nsel - ss.size, ns)]))      # pad with the padding block
@@ -186,6 +185,24 @@ def _probe(apply, idx, sizes, n, info, w):
     def lower(s):
         return Lod[:, s - 1] if 1 <= s <= nd else unpack(Lo[:, s], tables[1][s])
     return diagonal, lower
+
+
+def _slab_colors(nz):
+    """The slabs ``0 .. nz - 1`` (periodic) in groups whose members are at least 5 apart, the fewest groups of the form
+    below. A group is every ``m``-th slab, ``m >= 5``. If ``m`` does not divide ``nz`` and the remainder ``r = nz mod m``
+    is below 5, the last slab of each of the first ``r`` groups is less than 5 from the group's first slab across the
+    period, and those ``r`` slabs are groups of their own. So ``m + r`` groups. Among counts that tie the smallest
+    divisor of ``nz`` wins. A probe costs one mass apply per column of a group, so the count sets the cost of the
+    build: a prime factor ``nz / 2 = 43`` (n_zeta 86) made the divisor alone take 43 groups where 6 do (2026-12-04)."""
+    def count(m):
+        r = nz % m
+        return m + (r if 0 < r < 5 else 0)
+    divisor = next(c for c in range(5, nz + 1) if nz % c == 0)
+    m = min(range(5, divisor), key=count, default=divisor)
+    m = m if count(m) < divisor else divisor
+    r = nz % m if 0 < nz % m < 5 else 0
+    groups = [np.arange(c, nz, m) for c in range(m)]
+    return [g[:-1] for g in groups[:r]] + groups[r:] + [g[-1:] for g in groups[:r]]
 
 
 @eqx.filter_jit
