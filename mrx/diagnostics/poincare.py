@@ -8,7 +8,7 @@ const`` instead, which cost nothing extra but differ from the planes ``phi = con
 normal to its axis (the default of :func:`mrx.geometry.build_sequence`) or on a G-frame state, and whose
 coordinates are then ``(X1, X2)`` in the plane of the frame, under the same keys.
 :func:`locked_width` reads a quick island width off that result. :func:`trace_archive` traces several fields
-into one archive with the weak pressure at every crossing, the input of
+into one archive with the pressure at every crossing, the input of
 :func:`mrx.diagnostics.plotting.plot_archive` and of ``scripts/poincare_plot.py``.
 
 Field lines are integrated in logical coordinates with the toroidal angle zeta as the time variable,
@@ -32,8 +32,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mrx.differential_forms import DiscreteFunction
-from mrx.relaxation.physics import current, weak_pressure
+from mrx.differential_forms import DiscreteFunction, Pushforward
+from mrx.relaxation.physics import compute_force
 
 TWO_PI = 2.0 * jnp.pi
 
@@ -795,17 +795,17 @@ def trace_archive(seq, fields, *, lines=160, periods=400, planes=5, seed=0, sour
     ``fields`` maps a name to ``(B, step)``, with ``B`` the odd Dirichlet 2-form of the field and ``step`` the
     relaxation step it belongs to. All fields are traced together by :func:`poincare_many` with the same
     ``lines``, ``periods``, ``planes``, ``seed``, ``reseed`` rounds, ``padding`` lines (archived under
-    ``<name>_pad_...``), ``sections`` and ``min_steps``, and ``results`` maps each name to its result. The weak
-    pressure of each field (:func:`mrx.relaxation.physics.weak_pressure`, two solves) is evaluated at every
-    crossing. ``archive`` is a flat dict of arrays, the content of the ``trace.npz`` of
+    ``<name>_pad_...``), ``sections`` and ``min_steps``, and ``results`` maps each name to its result. The pressure
+    of each field (:func:`mrx.relaxation.physics.compute_force`, the 3-form the shells control, in its zero-mean gauge)
+    is evaluated at every crossing. ``archive`` is a flat dict of arrays, the content of the ``trace.npz`` of
     ``scripts/poincare_trace.py`` (see there for the keys), and ``source`` describes the run in it.
     """
     planes = planes_for(seq, planes)
     volume = float(jnp.sum(seq.quad.w * seq.jacobian_j))
 
     @jax.jit
-    def weak_at(pd, x):
-        return jax.vmap(DiscreteFunction(pd, seq.basis_0, seq.even.E(0)))(x)[:, 0]
+    def pressure_at(p, x):
+        return jax.vmap(Pushforward(DiscreteFunction(p, seq.basis_3, seq.even.E(3)), seq.map, 3))(x)[:, 0]
 
     labels = seq.map.section_labels if sections == "zeta" else ("R", "Z")
     archive = {"fields": np.array(list(fields)), "planes": np.array(planes), "resolution": np.array(seq.ns),
@@ -817,7 +817,7 @@ def trace_archive(seq, fields, *, lines=160, periods=400, planes=5, seed=0, sour
     results = dict(zip(fields, batched))
     for name, (B, step) in fields.items():
         B = jnp.asarray(B)
-        pw = jnp.asarray(weak_pressure(current(B, seq), B, seq))
+        p = jnp.asarray(compute_force(B, seq)[1])
         res = results[name]
         archive[f"{name}_label"] = np.array(f"{name} (step {step})")
         archive[f"{name}_step"] = step
@@ -834,7 +834,7 @@ def trace_archive(seq, fields, *, lines=160, periods=400, planes=5, seed=0, sour
                     archive[f"{tag}_{key}"] = arr
                 x = jnp.stack([jnp.asarray(sec["logr"]).ravel(), jnp.asarray(sec["logth"]).ravel(),
                                jnp.asarray(sec["logz"]).ravel()], axis=1)
-                archive[f"{tag}_pressure"] = np.asarray(weak_at(pw, x)).reshape(sec["logr"].shape)
+                archive[f"{tag}_pressure"] = np.asarray(pressure_at(p, x)).reshape(sec["logr"].shape)
         shown = res["shown"]
         span = (f"iota {float(res['iota'][shown].min()):.4f}..{float(res['iota'][shown].max()):.4f}"
                 if shown.any() else "no line converged")

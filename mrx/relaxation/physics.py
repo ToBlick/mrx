@@ -2,10 +2,10 @@
 :class:`~mrx.derham_sequence.DeRhamSequence`.
 
 - :func:`compute_force` returns the Lorentz force ``J x H`` with its pressure-gradient part removed, together
-  with the pressure and the current. This is the force the relaxation drives to zero.
+  with the pressure (a 3-form, the multiplier of the divergence of the flows) and the current. This is the force
+  the relaxation drives to zero. :func:`pressure_values` evaluates that pressure.
 - :func:`induction_field` gives ``H``, the field the induction and the force use, and :func:`electric_field` the
   induction's electric field of a flow.
-- :func:`weak_pressure` and :func:`beta_vol` give a pressure that vanishes on the wall and the volume-averaged beta.
 - :func:`compute_helicity` and :func:`compute_divergence_norm` monitor the two quantities an ideal relaxation
   should conserve.
 - :func:`resistive_step` takes one implicit step of resistive diffusion.
@@ -116,29 +116,11 @@ def compute_force(B: jnp.ndarray, seq: DeRhamSequence, p_guess: jnp.ndarray | No
     return F, p, J, to_working(JxB)
 
 
-@eqx.filter_jit
-def weak_pressure(J: jnp.ndarray, B: jnp.ndarray, seq: DeRhamSequence,
-                  p_guess: jnp.ndarray | None = None) -> jnp.ndarray:
-    """Return the weak pressure ``p_w``, a 0-form that vanishes on the wall.
-
-    It is the gradient part of the Helmholtz split ``J x H = F_w + grad p_w`` of the force as a 1-form
-    (:func:`induction_field`). Unlike the
-    pressure of :func:`compute_force` it does not absorb the force normal to the wall. ``J`` is the current of
-    ``B`` (:func:`current`).
-    """
-    odd, even = seq.odd, seq.even
-    # the Dirichlet 1-forms suffice: p_w only sees J x H tested against gradients of 0-forms that vanish on the wall
-    v_dual = even.cross_product_load_values(odd.evaluate_at_quadrature(J, 1), induction_field(B, seq), 1, 1, 1)
-    return even.leray(even.M[1].solve(v_dual), k=1, p_guess=p_guess)[1]
-
-
-@eqx.filter_jit
-def beta_vol(B: jnp.ndarray, p_w: jnp.ndarray, seq: DeRhamSequence) -> jnp.ndarray:
-    """Return the volume beta ``int p_w dV / int B^2/2 dV``, with ``p_w`` from :func:`weak_pressure`."""
-    even = seq.even
-    wJ = even.quad.w * even.jacobian_j
-    pw_q = even.evaluate_at_quadrature(p_w, 0)[:, 0]
-    return jnp.sum(wJ * pw_q) / (0.5 * seq.odd.l2_norm_sq(B, 2))
+def pressure_values(p: jnp.ndarray, seq: DeRhamSequence) -> jnp.ndarray:
+    """The values of the pressure ``p`` of :func:`compute_force`, a 3-form of ``seq.even``, at the quadrature points:
+    its reference component over the Jacobian determinant. ``p`` is defined up to a constant, which no flow with
+    ``u . n = 0`` on a fixed wall changes: the Leray split returns it with zero mean."""
+    return seq.even.evaluate_at_quadrature(p, 3)[:, 0] / seq.jacobian_j
 
 
 @eqx.filter_jit

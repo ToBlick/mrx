@@ -44,6 +44,12 @@ variable.
   name, so `--geometry.path data/<file>` works in every checkout and
   worktree.
 - `$MRX_DATA/cache/xla` holds the compilation cache of the test suite.
+- The scripts keep their compiled programs in JAX's persistent compilation
+  cache, `$MRX_COMPILE_CACHE` or, unset, `~/.cache/mrx/jax`
+  (`mrx.paths.compile_cache`). A second run of the same discretisation then
+  compiles little. Set `MRX_COMPILE_CACHE` to a scratch directory where the
+  home quota is small, or empty to turn the cache off
+  (`relax.py --output.no-compile-cache` does the same for one run).
 
 Without `MRX_DATA` the runs root is `outputs/`, in the working directory for
 the Python scripts and in the checkout for `run.sh`. Files are then read from

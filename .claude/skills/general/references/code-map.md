@@ -85,7 +85,7 @@ conversions `lift`, `to_working`, `low`. A solve returns its accumulated solutio
 ## Relaxation (`concepts/relaxation.md`, `mrx/relaxation/`)
 
 - `physics.py`: the force by the potential route, `compute_force` (Leray route, strong pressure),
-  `resistive_step`, `weak_pressure`, `beta_vol`, `compute_helicity`, `compute_divergence_norm`. `force_scale` is in
+  `resistive_step`, `pressure_values`, `compute_helicity`, `compute_divergence_norm`. `force_scale` is in
   `loop.py`.
 - `loop.py`: `TimeStepper` (eqx.Module), `relaxation_step`, `State` (`B_n`, `warm`, `best`),
   `initial_state`, `relax(...)` = THE loop (compiled chunks via `lax.scan`, sampler per chunk),

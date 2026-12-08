@@ -412,7 +412,7 @@ def paper_fonts(fig, *, label_size=9.0, page_width=6.5):
                 txt.set_fontsize(annot_sz)
 
 
-#: The pressure panel's label of :func:`plot_archive`: the weak pressure over the field's mean magnetic pressure.
+#: The pressure panel's label of :func:`plot_archive`: the pressure over the field's mean magnetic pressure.
 PRESSURE_LABEL = r"$p_{\mathrm{norm}}$"
 
 
@@ -424,7 +424,7 @@ def plot_archive(archive, out, *, fields=None, planes=None, pressure=True, profi
 
     Every field and plane of the archive is drawn, or the subsets ``fields`` and ``planes``. All pages share
     ONE iota colour scale and ONE pressure scale, unless ``iota_lim`` and ``p_lim`` fix them. The pressure
-    shown is the weak pressure over the field's mean magnetic pressure, and ``pressure=False`` leaves it out.
+    shown is the pressure over the field's mean magnetic pressure, and ``pressure=False`` leaves it out.
     Each page is written to ``out`` as PDF and PNG, ``poincare[_<field>]_zeta<plane>``, with the field name only
     when the archive holds more than one field, and with ``pgf`` also as a .pgf in ``out/pgf`` (needs TeX
     Live). The other arguments are those of :func:`render_section` and :func:`paper_fonts`, and ``dpi`` is the

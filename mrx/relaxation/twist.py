@@ -77,6 +77,19 @@ TARGET_POINTS = 8
 AT_TARGET = 1e-2
 
 
+#: The largest local mean of the transform's miss, ``max_j |r_j|`` of :func:`iota_residual` (per full turn), at which the
+#: iota loop has settled. On shearedE the loop's residual settles at 2e-7 .. 9e-7 (the profile space of
+#: :func:`~mrx.relaxation.shells.profile_cells`), on W7-X standard (24,48,28) and HSX (24,48,32) it still moved between
+#: 3e-6 and 1e-5 after 300 steps (2026-11-24).
+IOTA_TOL = 1e-6
+#: The error of the current's moments against the target's (:func:`current_error`) below which the prescribed current
+#: has settled. The moments are the slip rows of the Newton step, ``Z (mu - mu*)``, the derivatives of the energy less
+#: the target's work along the slips: a component of the gradient, as the force is. At the force bar
+#: (:data:`mrx.relaxation.loop.FORCE_TOL`, the squared residual 1e-8) the force is 1e-4 of ``||grad(B^2/2)||``, and the
+#: rows are held to the same relative size. Against a zero target the error is absolute, in T m.
+CURRENT_TOL = 1e-4
+
+
 def _axis_angle_gradient(seq, B):
     """``(d_r, d_t, d_z)`` at the quadrature points: the logical components of ``grad theta_a``, ``theta_a`` the
     angle about the magnetic axis of ``B`` (:func:`mrx.relaxation.mesh_motion.magnetic_axis`, a curve from a weak

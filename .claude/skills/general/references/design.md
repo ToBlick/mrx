@@ -113,13 +113,15 @@ listed there is reopened only with new measurements.
   at round-off (`concepts/relaxation.md` "Resistive step and drive").
 - **Island seeds** at every resonance in the iota range, profiles from the energy criterion `a* = -G^-1 g`
   (`mrx/relaxation/seeding.py`). A seeded island needs about 3 radial cells (`docs/research/relaxation.md` 5).
-- **Stopping**: the chunk mean of `resid` below `--budget.floor-tol`, or the step budget. The field of lowest
+- **Stopping**: the field's `resid` below `--budget.force-tol` (1e-8) with every outer loop settled (`--iota.tol`
+  1e-6, `--pressure.tol` and `--current.tol` 1e-4), or the step budget. The field of lowest
   residual is kept as `best.h5` (`relaxation.md` "Stopping").
 
 ## Diagnostics
 
-- **Two pressures**: the strong `p` of the descent (`compute_force`, on request) and the weak `p_w`, zero on the
-  wall, for profiles and `beta_vol` (`concepts/relaxation.md` "Two pressures").
+- **One pressure**: the 3-form `p` of the Leray split (`compute_force`), the multiplier the shell rows control, for
+  every pressure diagnostic, in the gauge `<p> = <p*>` with a target. No beta without a target (Tobias 2026-11-24,
+  the weak 0-form `p_w` is gone, `concepts/relaxation.md` "The pressure").
 - **`resid = ||F||^2_M / ||grad(B^2/2)||^2`**, of order one at any beta (`concepts/relaxation.md` 3).
 - **Poincare sections** trace with `zeta` as time, all fields of a run in one batch, and render separately
   (`relaxation.md` "Poincare sections", `sharp_bits.md` "Poincare sections").

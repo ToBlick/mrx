@@ -33,8 +33,8 @@ from mrx.derham_sequence import DeRhamSequence
 from mrx.precision import DTYPE, inner, lift
 from mrx.relaxation.newton import (NEWTON_MASS_SOLVE_TOL, NEWTON_MAXITER, NEWTON_PENALTY, NEWTON_TOL,
                                    newton_direction, target_direction)
-from mrx.relaxation.physics import (beta_vol, compute_divergence_norm, compute_helicity, current, electric_field,
-                                   induction_field, resistive_step, weak_pressure)
+from mrx.relaxation.physics import (compute_divergence_norm, compute_helicity, current, electric_field,
+                                   induction_field, resistive_step)
 from mrx.relaxation.shells import Shells
 from mrx.relaxation.twist import Slips
 
@@ -142,6 +142,12 @@ CFL = 0.5
 #: The velocity smoothing scale in squared radial cells, ``mu = SMOOTHING_C h_r^2`` (:func:`radial_cell_sq`).
 #: It damps the shortest radial mode (two cells) by ``1 / (1 + SMOOTHING_C pi^2)`` on any mesh.
 SMOOTHING_C = 0.075
+
+
+#: The squared normalised force residual ``||F||^2 / ||grad(B^2/2)||^2`` below which a field is an equilibrium (the
+#: bar): :func:`relax` stops there once the outer loops have settled. Comparisons of meshes, starts and methods need no
+#: more (Tobias, 2026-11-18). The fixed-boundary runs of the paper spent most of their steps below it.
+FORCE_TOL = 1e-8
 
 
 class TimeStepper(eqx.Module):
@@ -417,39 +423,37 @@ def force_scale(seq: DeRhamSequence, B: jnp.ndarray) -> jnp.ndarray:
 force_scale_jit = eqx.filter_jit(force_scale)
 
 
-def sample(ts: TimeStepper, state: State, pw_guess: jnp.ndarray) -> tuple[State, jnp.ndarray, dict]:
-    """Return ``(state, p_w, scalars)``, the diagnostics of the current field ``state.B_n``.
+def sample(ts: TimeStepper, state: State) -> tuple[State, dict]:
+    """Return ``(state, scalars)``, the diagnostics of the current field ``state.B_n``.
 
     ``scalars`` is a dict of Python floats: the energy ``E``, the force norm ``F`` and residual ``resid`` (as in
-    the trace of :func:`relax`), the ``helicity``, ``JoverB`` (``||J|| / ||B||``), ``JB`` (``int J . B``) and
-    ``beta_vol``. ``p_w`` is the weak pressure, to be passed back as ``pw_guess`` next time. The returned state
-    has refreshed warm starts.
+    the trace of :func:`relax`), the ``helicity``, ``JoverB`` (``||J|| / ||B||``) and ``JB`` (``int J . B``). The
+    returned state has refreshed warm starts. There is no beta: the pressure of a fixed boundary is defined up to a
+    constant, which only a target fixes (:func:`mrx.relaxation.shells.target_beta`).
 
     The field is in the units of the equilibrium file and the norms integrate over one field period. For a field in
     tesla on a map in metres ``E`` is in T^2 m^3 (``mu_0`` times the energy in joules), ``F`` in T^2 m^1/2 and the
-    helicity in T^2 m^4. ``resid``, ``beta_vol`` and the ratios printed by :func:`relax` do not depend on the
+    helicity in T^2 m^4. ``resid`` and the ratios printed by :func:`relax` do not depend on the
     field's scale.
     """
-    state, p_w, scalars, MB = _sample(ts, state, pw_guess)
+    state, scalars, MB = _sample(ts, state)
     # E in the arithmetic of the solves: in float32 its changes over a run are below the float32 round-off
-    return state, p_w, {"E": 0.5 * inner(lift(state.B_n), MB), **{k: float(v) for k, v in scalars.items()}}
+    return state, {"E": 0.5 * inner(lift(state.B_n), MB), **{k: float(v) for k, v in scalars.items()}}
 
 
 @eqx.filter_jit
-def _sample(ts, state, pw_guess):
+def _sample(ts, state):
     seq = ts.seq
     odd = seq.odd
     B, w = state.B_n, state.warm
     J, JxB_dual = ts._lorentz(B, w.J)
     F, MF, a_F = ts._force(JxB_dual, w.a_F)
-    p_w = weak_pressure(J, B, seq, p_guess=pw_guess)
     h, A = compute_helicity(B, seq, w.A)
     F_norm = jnp.sqrt(F @ MF)
     scalars = dict(F=F_norm, resid=(F_norm / force_scale(seq, B)) ** 2, helicity=h,
-                   JoverB=odd.l2_norm(J, 1) / odd.l2_norm(B, 2), JB=J @ (odd.P[2, 1] @ B),
-                   beta_vol=beta_vol(B, p_w, seq))
+                   JoverB=odd.l2_norm(J, 1) / odd.l2_norm(B, 2), JB=J @ (odd.P[2, 1] @ B))
     state = eqx.tree_at(lambda s: (s.warm.J, s.warm.a_F, s.warm.A), state, (J, a_F, A))
-    return state, p_w, scalars, odd.M[2] @ lift(B)
+    return state, scalars, odd.M[2] @ lift(B)
 
 
 def write_checkpoint(path: str, state: State, step: int, seq: DeRhamSequence) -> None:
@@ -565,12 +569,16 @@ class RelaxResult(NamedTuple):
     """What :func:`relax` returns and hands to ``on_chunk``.
 
     ``steps`` is the number of steps done in this run, so ``it0 + steps`` is the current step number. ``stop``
-    is ``"steps"``, ``"floor"`` or ``"running"``. ``wall`` is the time in seconds spent in the steps themselves.
+    is ``"converged"``, ``"steps"`` or ``"running"``. ``wall`` is the time in seconds spent in the steps themselves.
     ``trace`` holds the per-step values of :func:`_run_chunk` except ``v`` and ``Fu``, plus ``dE_ls`` (the
     energy change the line search predicts, ``-dt <F, u> (1 - dt / 2 dt_star)``) and ``cos`` (the cosine between
     force and velocity). With shells or slips the line search predicts ``dW``, not ``dE``: the magnetic energy alone may
     rise on a step that lowers ``W``. ``qoi`` holds the diagnostics of :func:`sample` once per chunk, the first
-    entry being the start of the run. ``E0`` is the energy at the start.
+    entry being the start of the run. ``E0`` is the energy at the start. ``timing`` holds one entry per chunk:
+    ``steps``, its first and last step, ``wall``, the seconds of its compiled steps (the first chunk's include their
+    compilation), and ``other``, the seconds spent outside the steps since the previous chunk's steps ended (or since
+    the call, for the first chunk): the samples, ``on_chunk`` and ``rebuild``. A chunk runs as one compiled loop, so
+    no step has a time of its own.
     """
     state: State
     steps: int
@@ -580,63 +588,78 @@ class RelaxResult(NamedTuple):
     qoi: dict
     chunk: int
     E0: float
+    timing: list
 
 
 def relax(state: State, ts: TimeStepper, steps: int, chunk: int = 500, it0: int = 0,
-          floor_tol: float = 0.0,
+          force_tol: float = 0.0,
           on_chunk: Optional[Callable[[RelaxResult], None]] = None,
           rebuild: Optional[Callable[[State, int], tuple[State, TimeStepper]]] = None,
+          settled: Optional[Callable[[int], bool]] = None,
           verbose: bool = True) -> RelaxResult:
     """Run up to ``steps`` relaxation steps in compiled chunks of ``chunk`` steps and return a :class:`RelaxResult`.
 
     Diagnostics are computed and printed after every chunk, the energy and helicity as changes relative to the
-    start of the run. The run stops early when the mean force residual
-    of a chunk falls below ``floor_tol``. ``on_chunk`` (for example a checkpoint writer) is called after every
-    chunk, the last included, with the run so far: it observes, ``rebuild`` acts. ``it0`` is the step number of
-    ``state``, nonzero for a restart. ``steps`` must be a multiple of ``chunk``.
+    start of the run. ``on_chunk`` (for example a checkpoint writer) is called after every chunk, the last included,
+    with the run so far: it observes, ``rebuild`` acts. ``it0`` is the step number of ``state``, nonzero for a
+    restart. ``steps`` must be a multiple of ``chunk``.
 
     ``rebuild(state, it)`` is called before every chunk, the first one before the start's diagnostics, with the
     state at the step ``it``. It returns the state and the stepper the chunk runs with: an outer loop sets the targets
     of the stepper there (the shells and the slips hold the flux label of one field, so they are rebuilt every chunk),
     a move of the mesh or a seed changes the state. A stepper with arrays of the same shapes does not recompile the
     chunk. The time of ``rebuild`` is not in the result's ``wall``.
+
+    The run stops (``"converged"``) at the first chunk boundary at which the squared normalised force residual of the
+    field, ``||F||^2 / ||grad(B^2/2)||^2`` (:func:`sample`), is below ``force_tol`` and the outer loops have settled:
+    ``settled(it)``, asked after the rebuild at that boundary, which measures the outer loops on the field, returns
+    ``True``. Without ``settled`` the force alone decides. Otherwise it stops after ``steps`` (``"steps"``).
+    ``force_tol = 0`` runs all ``steps``. A run that stops at a rebuild has handed that boundary to ``on_chunk``
+    already, with ``stop`` still ``"running"``.
     """
     if chunk < 1 or steps % chunk:
         raise ValueError("steps must be a positive multiple of chunk")
-    seq = ts.seq
+    t_arm = time.perf_counter()
+    t_out = 0.0     # time spent in samples, callbacks and rebuilds, which wall excludes
     if rebuild is not None:
         state, ts = rebuild(state, it0)
     trace: dict = {k: [] for k in ("dE_ls", "cos")}    # the per-step scalars are added at the first chunk
     qoi: dict = {}
+    timing: list = []
+    wall = 0.0      # the seconds of the compiled steps
 
-    def result(n_done, stop, wall):
-        return RelaxResult(state, n_done, stop, wall, trace, qoi, chunk, E0)
+    def result(n_done, stop):
+        return RelaxResult(state, n_done, stop, wall, trace, qoi, chunk, E0, timing)
 
-    def record(it, wall, scalars):
+    def record(it, scalars):
         for k, v in dict(it=it, wall=wall, **scalars).items():
             qoi.setdefault(k, []).append(v)
 
-    t_arm = time.perf_counter()
-    t_out = 0.0     # time spent in samples, callbacks and rebuilds, which wall excludes
-    pw = jnp.zeros(seq.even.n(0))
-    tq = time.perf_counter()
-    state, pw, scalars = sample(ts, state, pw)   # the start of THIS run
+    state, scalars = sample(ts, state)   # the start of THIS run
     E0, h0 = scalars["E"], scalars["helicity"]
-    record(it0, 0.0, scalars)
+    record(it0, scalars)
     if verbose:
         print(f"[start] it {it0}  E={E0:.8e} T^2m^3  |F|={scalars['F']:.4e} T^2m^1/2  "
-              f"resid={scalars['resid']:.4e}  H={h0:+.6e} T^2m^4  J/B={scalars['JoverB']:.4f}  "
-              f"beta_vol={scalars['beta_vol']:.3e}", flush=True)
-    t_out += time.perf_counter() - tq
+              f"resid={scalars['resid']:.4e}  H={h0:+.6e} T^2m^4  J/B={scalars['JoverB']:.4f}", flush=True)
+    t_end = t_arm   # the end of the last chunk's steps
 
     n_done, stop = 0, "running"
     for _ in range(steps // chunk):
-        if rebuild is not None and n_done:
-            tr = time.perf_counter()
-            state, ts = rebuild(state, it0 + n_done)
-            t_out += time.perf_counter() - tr
+        if n_done:
+            if rebuild is not None:
+                state, ts = rebuild(state, it0 + n_done)
+            if scalars["resid"] < force_tol and (settled is None or settled(it0 + n_done)):
+                stop = "converged"
+                break
+        t_steps = time.perf_counter()
         state, ch = _run_chunk(ts, state, jnp.asarray(it0 + n_done), chunk)
         ch = {k: np.asarray(v) for k, v in ch.items()}
+        t_done = time.perf_counter()
+        wall += t_done - t_steps
+        timing.append(dict(steps=[it0 + n_done + 1, it0 + n_done + chunk], wall=t_done - t_steps,
+                           other=t_steps - t_end))
+        t_out += t_steps - t_end
+        t_end = t_done
         n_done += chunk
         it = it0 + n_done
         with np.errstate(invalid="ignore", divide="ignore"):   # a zero velocity has no cosine
@@ -646,17 +669,15 @@ def relax(state: State, ts: TimeStepper, steps: int, chunk: int = 500, it0: int 
         for k, v in ch.items():
             if k not in ("v", "Fu"):        # those only feed cos and dE_ls
                 trace.setdefault(k, []).extend(v.tolist())
-        resid_now = float(ch["resid"].mean())
+        resid_mean = float(ch["resid"].mean())
 
-        tq = time.perf_counter()
-        wall = tq - t_arm - t_out
-        state, pw, scalars = sample(ts, state, pw)
-        record(it, wall, scalars)
+        state, scalars = sample(ts, state)
+        record(it, scalars)
         if verbose:
             print(f"  it {it:>5d}  (E_0-E)/E_0={(E0 - scalars['E']) / E0:.4e}  |F|={ch['F'][-1]:.4e}  "
-                  f"resid={resid_now:.3e} (chunk mean)  H={scalars['helicity']:+.6e}  "
+                  f"resid={scalars['resid']:.3e} (chunk mean {resid_mean:.3e})  H={scalars['helicity']:+.6e}  "
                   f"dH/|H_0|={(scalars['helicity'] - h0) / abs(h0):+.3e}  dt={ch['dt'].mean():+.3e}  "
-                  f"cos min={np.nanmin(cos):+.4f}  divB={ch['div'].max():.2e}  beta_vol={scalars['beta_vol']:.3e}  "
+                  f"cos min={np.nanmin(cos):+.4f}  divB={ch['div'].max():.2e}  "
                   f"[{wall:.0f}s steps +{t_out:.0f}s other]"
                   + (f"\n           newton: MINRES it mean {np.abs(ch['newton_it']).mean():.0f} max "
                      f"{np.abs(ch['newton_it']).max()}, unconverged {int((ch['newton_it'] < 0).sum())}, "
@@ -665,21 +686,19 @@ def relax(state: State, ts: TimeStepper, steps: int, chunk: int = 500, it0: int 
                      f"{np.abs(ch['res_it']).mean():.0f} max {np.abs(ch['res_it']).max()}, "
                      f"||delta||/||B|| mean {ch['res_moved'].mean():.2e}" if ts.resistive else ""),
                   flush=True)
-        if resid_now < floor_tol:
-            stop = "floor"
-        elif n_done == steps:
-            stop = "steps"
+        if n_done == steps:
+            # no rebuild follows the last chunk, so only a run without outer loops can converge here
+            stop = "converged" if scalars["resid"] < force_tol and settled is None else "steps"
         if on_chunk is not None:
-            on_chunk(result(n_done, stop, wall))
+            on_chunk(result(n_done, stop))
         if stop != "running":
-            if verbose and stop == "floor":
-                print(f"  [floor] chunk mean of the force residual {resid_now:.3e} below {floor_tol:.1e} at it={it}",
-                      flush=True)
-            t_out += time.perf_counter() - tq
             break
-        t_out += time.perf_counter() - tq
+    if verbose and stop == "converged":
+        print(f"  [converged] force residual {scalars['resid']:.3e} below {force_tol:.1e}"
+              + (" and the outer loops settled" if settled is not None else "") + f" at it={it0 + n_done}",
+              flush=True)
 
-    res = result(n_done, stop, time.perf_counter() - t_arm - t_out)
+    res = result(n_done, stop)
     if verbose:
         print_summary(res, ts)
     return res
@@ -709,7 +728,6 @@ def print_summary(res: RelaxResult, ts: TimeStepper) -> None:
     h = np.array(q["helicity"])
     print(f"    helicity {h[0]:+.6e} -> {h[-1]:+.6e}  drift {h[-1] - h[0]:+.3e}"
           f"  relative {(h[-1] - h[0]) / abs(h[0]):+.3e}")
-    print(f"    beta_vol {q['beta_vol'][0]:.4e} -> {q['beta_vol'][-1]:.4e}")
     dts, dt_star = np.array(tr["dt"]), np.array(tr["dt_star"])
     taken = dts * np.array(tr["cfl"])
     sub = np.array(tr["substeps"])
@@ -733,7 +751,7 @@ def save_run(out: str, cfg, seq: DeRhamSequence, start: State, res: RelaxResult,
     """Write a run in the layout of ``scripts/relax.py``: the checkpoints of ``start`` and of the end of ``res``
     under ``out/checkpoints``, and ``relax.json`` with the configuration ``cfg`` (a
     :class:`~mrx.relaxation.config.RelaxConfig`) and the facts of the run under ``params``, then the entries of
-    ``record``, the trace and the samples. ``start_kind`` names the start field (``params['ic']``)."""
+    ``record``, the trace, the samples and the chunks' times (``timing``). ``start_kind`` names the start field (``params['ic']``)."""
     checkpoints = os.path.join(out, "checkpoints")
     os.makedirs(checkpoints, exist_ok=True)
     write_checkpoint(os.path.join(checkpoints, "state_000000.h5"), start, 0, seq)
@@ -742,5 +760,5 @@ def save_run(out: str, cfg, seq: DeRhamSequence, start: State, res: RelaxResult,
     params = dict(cfg.params, geometry_path=os.path.abspath(g.path), knots=g.knots, ic=start_kind,
                   h_r_sq=float(radial_cell_sq(seq)), start_step=0)
     with open(os.path.join(out, "relax.json"), "w") as fh:
-        json.dump(dict(params=params, **record, trace=res.trace, qoi=res.qoi), fh, indent=1)
+        json.dump(dict(params=params, **record, trace=res.trace, qoi=res.qoi, timing=res.timing), fh, indent=1)
     print(f"  -> {out}/relax.json and {checkpoints}/", flush=True)

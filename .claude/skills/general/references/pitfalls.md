@@ -23,7 +23,7 @@ in the code and does not belong in user docs.
 | a float32 solve that stalls near 1e-7: something accurate was formed in float32, lift it | `concepts/precision.md` "Double-single", `docs/research/solvers_precision.md` 8 |
 | a missed `1/nfp`, a wrong `nfp`, `s` read as `r`, `load` vs `interpolate` components | `concepts/equilibrium_input.md` 4 |
 | a new file: check `div B`, the discarded wall part, iota, the initial force residual | `concepts/equilibrium_input.md` 5 |
-| strong `p` vs weak `p_w` | `concepts/relaxation.md` "Two pressures" |
+| the pressure's gauge | `concepts/relaxation.md` "The pressure" |
 | the field-aligned null space of the Newton Hessian, the penalty | `concepts/relaxation.md` "Newton", `docs/research/relaxation.md` 3 |
 | MINRES needs its Lanczos vectors reorthogonalised, mass solves in the Hessian at 1e-6 | `concepts/relaxation.md` "Newton" |
 | a seed narrower than about 3 radial cells is reconnected away | `docs/research/relaxation.md` 5 |
@@ -38,6 +38,6 @@ in the code and does not belong in user docs.
 - **Krylov extremes are not modes.** Ritz values from a MINRES or CG run do not give the low end of a spectrum. Use
   LOBPCG for that.
 - **Quote no seeded island width without an amplitude sweep.** A seeded width depends on the seed amplitude.
-- **Set `--budget.floor-tol` well below the expected floor** and let `--budget.steps` end the run. Otherwise a
-  table shows the floor-tol instead of the bottom. Judge h-refinement by the floor.
+- **For a floor study set `--budget.force-tol 0`** and let `--budget.steps` end the run. Otherwise the run stops
+  at the bar (1e-8) and a table shows the bar instead of the bottom. Judge h-refinement by the floor.
 - **Known effects are recorded** in `docs/research/`. Check there before "discovering" one.

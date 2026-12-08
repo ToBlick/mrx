@@ -52,6 +52,7 @@ from mrx.flux_label import enclosed_flux, flux_label
 from mrx.operators import _hodge_split
 from mrx.precision import to_working
 from mrx.relaxation.newton import atom_profiles, parallel_penalty_profile, second_variation
+from mrx.relaxation.physics import current, induction_field, pressure_values
 from mrx.spline_bases import SplineBasis, knot_vector
 
 
@@ -59,6 +60,12 @@ from mrx.spline_bases import SplineBasis, knot_vector
 PROFILE_DEGREE = 3
 #: The number of bins uniform in ``sqrt(s)`` on which :func:`pressure_error` compares the pressure with its target.
 ERROR_BINS = 48
+
+#: The relative residual of the shell rows (:func:`shell_residual`) below which the prescribed pressure has settled.
+#: The rows are components of the gradient of the energy less the target's work, as the force is. At the force bar
+#: (:data:`mrx.relaxation.loop.FORCE_TOL`, the squared residual 1e-8) the force is 1e-4 of ``||grad(B^2/2)||``, and the
+#: rows are held to the same relative size.
+SHELL_TOL = 1e-4
 
 #: The relative tolerance of the shells' label solve. Solved cold on the fields of a run, the label ``s`` is then
 #: within 3.1e-6 of the converged one (1e-9) at less than half its iterations: 754 to 861 against 1795 to 1909 on W7-X
@@ -191,6 +198,28 @@ def build_shells(seq, B, s_q, p_q, kappa, mass_tol, cells=None):
     return Shells(Xi, g_p, jnp.asarray(np.linalg.inv(np.asarray(D, dtype=np.float64)))), info
 
 
+@eqx.filter_jit
+def _shell_rows(seq, B, shells):
+    J = current(B, seq)
+    load = seq.even.cross_product_load_values(seq.odd.evaluate_at_quadrature(J, 1), induction_field(B, seq), 2, 1, 1)
+    return shells.velocity_t(load) + shells.g_p
+
+
+def shell_residual(seq, B, shells):
+    """The relative residual of the shell rows of the Newton step at the field ``B``, ``|r| / |g_p|``.
+
+    ``r_j = <J x H, xi_j> + g_p_j`` is the derivative of the energy less the target's work along the shell ``xi_j``,
+    the right-hand side of the shell rows (:func:`mrx.relaxation.newton.target_direction`). At a relaxed field it is
+    ``int (p* - p) f_j dV``, so ``r`` holds the moments of the pressure's miss against those of the target,
+    ``g_p_j = int p* f_j dV``. ``r = 0`` is the Galerkin condition of the shells: the pressure meets the target in
+    every moment of the profile space. The Newton step drives ``r`` to zero, unlike the error of
+    :func:`pressure_error`, which compares on finer bins than the profile space resolves and levels off at the
+    discretisation's size. The ``K - 1`` rows are on the orthonormal zero-sum combinations of the splines, so the
+    Euclidean norms of ``r`` and ``g_p`` compare the same moments."""
+    r = _shell_rows(seq, B, shells)
+    return float(jnp.linalg.norm(r) / jnp.linalg.norm(shells.g_p))
+
+
 def load_target(seq, spec, scale=1.0):
     """The target profile ``p*(s)`` of ``spec``, mu0 p in T^2 as a function of the normalised toroidal flux times
     ``scale``: ``"file"`` (the geometry file's pressure) or a VMEC input namelist (its pressure profile,
@@ -212,23 +241,23 @@ def target_beta(seq, B, p_q):
     return float(jnp.sum(wJ * p_q)) / (0.5 * float(seq.odd.l2_norm_sq(B, 2)))
 
 
-def pressure_error(seq, p_w, s_q, p_q, bins):
-    """``(err, constant)``: the pressure against the target values ``p_q`` on ``bins`` bins uniform in ``sqrt(s)``.
+def pressure_error(seq, p, s_q, p_q, bins):
+    """``(err, constant)``: the pressure ``p`` of :func:`mrx.relaxation.physics.compute_force` (a 3-form, the
+    multiplier the shell rows control) against the target values ``p_q`` on ``bins`` bins uniform in ``sqrt(s)``.
 
     In a fixed boundary the pressure is a multiplier defined up to a constant, and no shell move changes it (their
     sum, a uniform compression, would move the wall). Its constant is fixed by the gauge ``<p> = <p*>`` (volume means),
     with which the shells' ``K - 1`` zero-sum rows and the gauge make all ``K`` moments of ``p - p*`` vanish at an
-    equilibrium. The pressure is then ``p_w + C`` with ``p_w`` the weak pressure (a 0-form
-    that vanishes on the wall) and ``C = <p* - p_w>``. ``err`` is the volume-weighted error of ``p_w + C`` over the
-    target's norm, ``constant`` is ``C`` over the target's maximum."""
+    equilibrium. The pressure is then ``p + C`` with ``C = <p* - p>``. ``err`` is the volume-weighted error of
+    ``p + C`` over the target's norm, ``constant`` is ``C`` over the target's maximum."""
     wJ = seq.quad.w * seq.jacobian_j
     b = jnp.minimum((jnp.sqrt(s_q) * bins).astype(jnp.int32), bins - 1)       # s = 1 belongs to the last bin
     V = jnp.zeros(bins).at[b].add(wJ)
-    pw_q = seq.even.evaluate_at_quadrature(p_w, 0)[:, 0]
+    p_values = pressure_values(p, seq)
     # a bin the label leaves empty has no volume and no error
     filled, V_ = V > 0, jnp.where(V > 0, V, 1.0)
-    e = jnp.where(filled, jnp.zeros(bins).at[b].add(wJ * (pw_q - p_q)) / V_, 0.0)
+    e = jnp.where(filled, jnp.zeros(bins).at[b].add(wJ * (p_values - p_q)) / V_, 0.0)
     t = jnp.where(filled, jnp.zeros(bins).at[b].add(wJ * p_q) / V_, 0.0)
-    C = -jnp.sum(V * e) / jnp.sum(V)                     # <p* - p_w>
+    C = -jnp.sum(V * e) / jnp.sum(V)                     # <p* - p>
     return (float(jnp.sqrt(jnp.sum(V * (e + C) ** 2) / jnp.sum(V * t ** 2))),
             float(C / jnp.max(jnp.abs(t))))

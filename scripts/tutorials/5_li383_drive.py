@@ -54,7 +54,7 @@ class Options:
     """The run directory of Tutorial 4 (with checkpoints/ and reference.h5)."""
     resistivity: float = 0.064
     """The factor C of the resistive step size eps = C h_r^2 (0.064 as in the paper)."""
-    budget: Budget = Budget(steps=10, chunk=5, floor_tol=0.0)
+    budget: Budget = Budget(steps=10, chunk=5, force_tol=0.0)
     """The step budget of the driven Newton run."""
     lines: int = 160
     """The number of field lines in the Poincare sections."""

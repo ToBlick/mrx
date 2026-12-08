@@ -140,16 +140,16 @@ the pair `--seed` / `--no-seed`:
 | group | flags |
 |---|---|
 | geometry | `--geometry.path`, `--geometry.symmetry`, `--geometry.resolution`, `--geometry.spline-degree`, `--geometry.knots-r/theta/zeta`, `--geometry.graded`, `--geometry.zeta`, `--geometry.solve-tol`, `--geometry.solve-maxiter`, `--geometry.max-batch` |
-| iota | `--iota.target` |
+| iota | `--iota.target`, `--iota.tol` |
 | seed | `--seed`, `--seed.iotas`, `--seed.amplitudes`, `--seed.scale` |
 | descent | `--descent.method {newton,gradient}` |
 | newton | `--newton.penalty`, `--newton.tol`, `--newton.maxiter`, `--newton.mass-solve-tol` |
-| budget | `--budget.steps`, `--budget.chunk`, `--budget.floor-tol` |
+| budget | `--budget.steps`, `--budget.chunk`, `--budget.force-tol`, `--budget.stages` |
 | drive | `--drive.resistivity`, `--drive.reference`, `--drive.reference-smoothing`, `--drive.chain`, `--drive.eps` |
-| pressure | `--pressure.target`, `--pressure.scale`, `--pressure.beta`, `--pressure.anisotropy`, `--pressure.label-tol`, `--pressure.cells` |
-| current | `--current.target`, `--current.scale` |
+| pressure | `--pressure.target`, `--pressure.scale`, `--pressure.beta`, `--pressure.anisotropy`, `--pressure.label-tol`, `--pressure.tol`, `--pressure.cells` |
+| current | `--current.target`, `--current.scale`, `--current.tol`, `--current.start` |
 | mesh | `--mesh.align`, `--mesh.rebuild-factor`, `--mesh.bar`, `--mesh.move-tol` |
-| output | `--output.out`, `--output.restart` |
+| output | `--output.out`, `--output.restart`, `--output.compile-cache` |
 
 The `params` of `relax.json` hold the same settings as one flat dict with
 the keys of earlier runs (`geometry`, `resolution`, `spline_degree`,
@@ -219,17 +219,16 @@ beta at the end (1.2 % less on li383 with the file's profile times 0.25, from
 Two things a target cannot ask for. A uniform pressure does no work on a
 fixed wall, so no move changes the pressure's constant. It is fixed by the
 gauge $\langle p \rangle = \langle p^* \rangle$ of the volume means: the
-run's pressure is $p_w + C$, with $p_w$ the weak pressure, which vanishes on
-the wall, and $C = \langle p^* - p_w \rangle$. A target is set to zero on the
-wall. The target is evaluated at the label of every quadrature point. An
+run's pressure is $p + C$, with $p$ the 3-form pressure of the Leray split
+(the multiplier the shell rows control, returned with zero mean) and
+$C = \langle p^* - p \rangle$. A target is set to zero on the wall. The target is evaluated at the label of every quadrature point. An
 island chain wider than the label's flattening width is one level set of the
 label, so the target has one value on it, as the two branches of the
 separatrix are one surface.
 
-The `pressure` record has the error of $p_w + C$ against the target, $C$ and
-`beta`, the volume beta of the target and so of $p_w + C$. `beta_vol` is that
-of $p_w$ alone and differs from it by $C$ (0.9984 % against 1 % in the
-example below).
+The `pressure` record has the error of $p + C$ against the target, $C$ and
+`beta`, the volume beta of the target and so of $p + C$. A run without a
+target has no beta: nothing fixes its pressure's constant.
 
     python -u scripts/relax.py --geometry.path data/wout_li383_1.4m.nc --geometry.resolution 32 44 20 \
         --geometry.graded --budget.steps 300 --pressure.target file --pressure.beta 0.01
@@ -398,11 +397,19 @@ best field since the last move.
 
 The squared normalised force residual
 $\mathrm{resid} = \|F\|_M^2 / \|\nabla(B^2/2)\|^2$ is recorded at every
-step. The run stops when its mean over the last chunk falls below
-`--budget.floor-tol`, or when `--budget.steps` is spent. With
-`--pressure.target` or `--current.target` the run takes all of
-`--budget.steps`: the residual does not see the shells or the slips, so its
-floor does not end a run that still approaches its target. The residual holds the
+step. The run stops at the first chunk boundary at which the residual of the
+field is below `--budget.force-tol` (1e-8) and every active outer loop has
+settled, or when `--budget.steps` is spent. The residual does not see the
+targets, so each outer loop has its own measure, taken by the rebuild at that
+boundary: the iota loop's weak residual $\max_j |r_j|$ at most `--iota.tol`
+(1e-6), the shell rows' relative residual, the moments of $p - p^*$ over those
+of $p^*$, below `--pressure.tol` (1e-4) and the current's error against its
+target below `--current.tol` (1e-4). The 1e-4 is the force's own relative size
+at the bar, $\sqrt{10^{-8}}$: the rows are components of the gradient of $W$, as
+the force is. The targets must be on in full, and no move of the mesh and no
+seed may happen at that boundary or be pending. Every test is recorded under
+`stopping` in `relax.json`, the reason (`converged` or `steps`) under
+`summary`. `--budget.force-tol 0` runs all of `--budget.steps`. The residual holds the
 harmonic part of the force, which a field without stellarator symmetry may
 have. The Newton step then has the amplitude of the harmonic flow as one more
 unknown and removes that part too. The residual is not monotone.
@@ -418,7 +425,7 @@ directory without `MRX_DATA` ([Running on a cluster](cluster.md)).
 
 | file | content |
 |---|---|
-| `relax.json` | `params`: the configuration, flat, plus `geometry_path`, `ic`, `resolution`, `nfp`, `h_r_sq`, `start_step`. `ic`: the initial field's numbers. `iota`, `seed`, `drive`: when used. `pressure`: the target and `rebuilds`, before every chunk and at the end of the run: `step`, `label_it`, `error` and `constant` (the pressure's error against the target and its constant $C$ over the target's maximum), `beta` (the target's), `scale` (its factor, with `--pressure.beta`) and, before every chunk, `shell_it` (the signed counts of the shells' Poisson solves), with `scripts/pressure_fit.py` also `fit`, the posterior. `current`: the target, the centres `x` (in $\sqrt{s}$) of the splines of the profile space and the target's moments `target_moments` ($\mu_0 I$ in T m), and `rebuilds`, before every chunk and at the end: `step`, `label_it`, `error` (the current's error against the target) and the field's `moments`. `trace`, per step: `dE`, `dE_ls`, `F` (the force residual), `resid`, `dt`, `dt_star`, `cfl` (`dt cfl` cells crossed by the step), `substeps`, `div`, `cos`, `newton_it`, `res_it`, `res_moved`, with a pressure or current target also `dW`, without stellarator symmetry also `F_h` (the norm of the harmonic part of the force, a part of `F`) and `c_h` (the norm of the step's harmonic displacement). `qoi`, per chunk: `it`, `wall`, `E`, `F`, `resid`, `helicity`, `JoverB`, `JB`, `beta_vol`. `summary`: the stopping reason and `best_step`, with a target also `W_removed`, with `--pressure.target` `beta`, `pressure_error` and `pressure_constant` at the end, with `--current.target` `current_error`, with `--iota.target` `iota_r_max`. `iota`: the target, the centres `x` of the moments, `rebuilds` before every chunk at which the loop steps (`r`, the weak residual, `r_max`, `r_rms`, `mu` and `lam`, the field's moments and the new target, `delta`, `r_eq`, `minres`), `held` (the boundaries at which the target was held after a move), `end` (the weak residual at the end) and `seed_step`. `mesh`, with `--mesh.align`: `start` (the rounds of the first move), `moves` and `checks` (the chunk boundaries with and without a move), `chunks` and `builds` (the preconditioners). |
+| `relax.json` | `params`: the configuration, flat, plus `geometry_path`, `ic`, `resolution`, `nfp`, `h_r_sq`, `start_step`. `ic`: the initial field's numbers. `iota`, `seed`, `drive`: when used. `pressure`: the target and `rebuilds`, before every chunk and at the end of the run: `step`, `label_it`, `error` and `constant` (the pressure's error against the target and its constant $C$ over the target's maximum), `beta` (the target's), `scale` (its factor, with `--pressure.beta`) and, before every chunk, `shell_it` (the signed counts of the shells' Poisson solves) and `rows` (the shell rows' relative residual, the pressure's measure of the stopping rule), with `scripts/pressure_fit.py` also `fit`, the posterior. `current`: the target, the centres `x` (in $\sqrt{s}$) of the splines of the profile space and the target's moments `target_moments` ($\mu_0 I$ in T m), and `rebuilds`, before every chunk and at the end: `step`, `label_it`, `error` (the current's error against the target) and the field's `moments`. `trace`, per step: `dE`, `dE_ls`, `F` (the force residual), `resid`, `dt`, `dt_star`, `cfl` (`dt cfl` cells crossed by the step), `substeps`, `div`, `cos`, `newton_it`, `res_it`, `res_moved`, with a pressure or current target also `dW`, without stellarator symmetry also `F_h` (the norm of the harmonic part of the force, a part of `F`) and `c_h` (the norm of the step's harmonic displacement). `qoi`, per chunk: `it`, `wall`, `E`, `F`, `resid`, `helicity`, `JoverB`, `JB`. `timing`, per chunk: `steps` (its first and last step), `wall` (the seconds of its compiled steps, the first chunk's with their compilation) and `other` (the seconds outside the steps before it: samples, checkpoints, rebuilds). A chunk is one compiled loop, so no step has a time of its own. `stopping`: every test of the stopping rule, at the boundaries where the force residual was below the bar, with the measures of the outer loops and `settled`. `summary`: the stopping reason `stop` (`converged` or `steps`) and `best_step`, with a target also `W_removed`, with `--pressure.target` `beta`, `pressure_error` and `pressure_constant` at the end, with `--current.target` `current_error`, with `--iota.target` `iota_r_max`. `iota`: the target, the centres `x` of the moments, `rebuilds` before every chunk at which the loop steps (`r`, the weak residual, `r_max`, `r_rms`, `mu` and `lam`, the field's moments and the new target, `delta`, `r_eq`, `minres`), `held` (the boundaries at which the target was held after a move), `end` (the weak residual at the end) and `seed_step`. `mesh`, with `--mesh.align`: `start` (the rounds of the first move), `moves` and `checks` (the chunk boundaries with and without a move), `chunks` and `builds` (the preconditioners). |
 | `checkpoints/state_<step>.h5` | the descent state at step 0 and after every chunk (`mrx.relaxation.loop.write_checkpoint`): every leaf of `State` as a dataset (`B_n`, `warm.J`, ...), the discretisation as attributes |
 | `checkpoints/best.h5` | the field of lowest residual |
 | `checkpoints/moved_<step>.h5` | with `--mesh.align`, the state right after a move of the pole, on the moved map |
@@ -431,7 +438,7 @@ grid-scale reconnection and `div` at round-off.
 The field is in the units of the equilibrium file, tesla for every reader,
 and the norms integrate over one field period. So `E` is in T^2 m^3,
 `F` in T^2 m^1/2, `helicity` in T^2 m^4 and the pressure in T^2. The
-gradient-descent `dt` scales as `|B|^-2`. `resid`, `beta_vol`, `cos`,
+gradient-descent `dt` scales as `|B|^-2`. `resid`, `cos`,
 `dt/dt*`, the CFL number, the cells crossed and the printed `(E_0-E)/E_0` and `dH/|H_0|` are
 ratios. A checkpoint written before the field was kept in the file's units
 holds it normalised to `||B||_M = 1`. A restart from it continues the same
@@ -457,9 +464,9 @@ B_phys = Pushforward(DiscreteFunction(B, odd.basis_2, odd.E(2)), seq.map, 2)
 
 ## Pressure
 
-MRX has two pressures: the strong `p` of the descent (`compute_force`, on
-request) and the weak `p_w`, zero on the wall, from which `beta_vol` is
-computed at every chunk ([Relaxation](concepts/relaxation.md)).
+The pressure is the 3-form `p` of the Leray split (`compute_force`, on
+request), the multiplier the shell rows of a pressure target control. Every
+pressure diagnostic reads it ([Relaxation](concepts/relaxation.md)).
 
 ## Poincare sections
 
@@ -472,7 +479,7 @@ python scripts/poincare_plot.py <run>                            # -> <run>/poin
 ```
 
 `poincare_trace.py` (a GPU job) traces every checkpoint it is given in one
-batch, evaluates the weak pressure at every crossing and writes one
+batch, evaluates the pressure at every crossing and writes one
 `trace.npz`. `poincare_plot.py` (plain matplotlib) renders it,
 every field and plane on one iota and one pressure scale. It is the only
 thing to rerun when the figure changes. A movie is the same two calls on

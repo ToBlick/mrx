@@ -29,7 +29,7 @@ from mrx.flux_label import ANISOTROPY, LABEL_MARGIN, label_condition
 from mrx.precision import DTYPE
 from mrx.relaxation import mesh_motion as mm
 from mrx.relaxation.loop import TimeStepper, initial_state, relax
-from mrx.relaxation.physics import current, weak_pressure
+from mrx.relaxation.physics import compute_force, pressure_values
 from mrx.relaxation.seeding import energy_seed
 from mrx.relaxation.shells import build_shells, label, profile_cells, target_beta
 from mrx.relaxation.twist import current_on_label, iota_newton
@@ -100,8 +100,8 @@ def test_the_pipeline_ends_at_the_exact_equilibrium(eq, seq, b0, files, minor):
         w = np.asarray(seq.quad.w * seq.jacobian_j)
         p_q = eq.mu0_p(np.hypot(X[:, 0], X[:, 1]), X[:, 2])
         beta_exact = float(np.sum(w * p_q) / (0.5 * np.sum(w * np.sum(eq.field(X) ** 2, axis=1))))
-        p_w = np.asarray(seq.even.evaluate_at_quadrature(weak_pressure(current(B, seq), B, seq), 0)[:, 0])
-        p_gauged = p_w + np.sum(w * (p_q - p_w)) / np.sum(w)      # the gauge <p> = <p*> of the fixed boundary
+        p_h = np.asarray(pressure_values(compute_force(B, seq)[1], seq))
+        p_gauged = p_h + np.sum(w * (p_q - p_h)) / np.sum(w)      # the gauge <p> = <p*> of the fixed boundary
         beta = target_beta(seq, B, jnp.asarray(p_gauged))
         axis = axis_error(eq, seq, B, minor)
     shown = np.asarray(trace["shown"])

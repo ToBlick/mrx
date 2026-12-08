@@ -15,13 +15,12 @@ With ``--pressure.target`` the volumes of the flux shells are unknowns of every 
 at the target pressure, a profile (the file's or a VMEC input namelist's, scaled by ``--pressure.scale`` or to
 ``--pressure.beta``, :mod:`mrx.relaxation.shells`). Measured pressure is fitted by ``scripts/pressure_fit.py``, which
 runs this script with its fit as the target. The shells and the target are rebuilt on the flux label of the field
-before every chunk. Such a run takes all of ``--budget.steps``:
-the force residual does not see the shells, so ``--budget.floor-tol`` does not end it.
+before every chunk.
 
 With ``--current.target`` the poloidal flux slips between the flux surfaces are unknowns of every Newton step, so the
 relaxation ends at the target net toroidal current inside every surface, the geometry file's field's or a VMEC input
 namelist's with NCURR = 1, scaled by ``--current.scale`` (:class:`mrx.relaxation.twist.Slips`). The slips are rebuilt
-on the flux label before every chunk, the one label of both targets. Such a run takes all of ``--budget.steps`` too.
+on the flux label before every chunk, the one label of both targets.
 ``--current.start`` adds the target current to the geometry file's field along the field, ``J = sigma(s) B``
 (:func:`mrx.relaxation.twist.current_start`), so the run starts at the target current with that field's surfaces.
 The sum is the start field, also of ``--mesh.align``'s first move: the pole goes onto its axis (record in ``ic``).
@@ -38,6 +37,19 @@ The target is kept in every checkpoint (attribute ``iota_target``), so a restart
 ``--iota.target`` the seed waits for the transform: it is applied at the first chunk boundary at which every local
 mean of the transform's miss, the weak residual, is below :data:`mrx.relaxation.twist.AT_TARGET` of the target's largest
 value.
+
+A run stops at the first chunk boundary at which the field's squared normalised force residual is below
+``--budget.force-tol`` (1e-8) and every active outer loop has settled, or after ``--budget.steps``. The force residual
+does not see the targets, so each outer loop has its own measure, taken by the rebuild at that boundary: the iota loop's
+weak residual ``max_j |r_j|`` at most ``--iota.tol`` (1e-6), the shell rows' relative residual below
+``--pressure.tol`` (1e-4, :func:`mrx.relaxation.shells.shell_residual`) and the current's error against its target
+below ``--current.tol`` (1e-4, :func:`mrx.relaxation.twist.current_error`). The targets must be on in full (the last of
+``--budget.stages``), and neither a move of the mesh nor a seed may happen at that boundary or still be pending. The
+numbers of every such test are recorded under ``stopping``, the stop reason under ``summary``. With ``--budget.force-tol
+0`` the run takes all of ``--budget.steps``.
+
+The JAX compilation cache keeps the compiled programs on disk (:func:`mrx.paths.compile_cache`), so a second run of the
+same discretisation compiles little. ``--output.no-compile-cache`` or an empty ``MRX_COMPILE_CACHE`` turns it off.
 
 With ``--mesh.align`` the pole of the mesh stays on the magnetic axis (:mod:`mrx.relaxation.mesh_motion`). A run from
 the vacuum field of a namelist starts on a mesh moved onto the vacuum's axis, with the vacuum solved on it. Then the
@@ -63,8 +75,12 @@ Output (in ``--output.out``):
                                  and at the end the pressure's error against it and the target's beta), ``current``
                                  (the target's moments and before every chunk and at the end the current's), ``mesh``
                                  (the moves of the start, every move of the axis and every check without a move, the
-                                 chunks' MINRES counts and the builds of the preconditioners), the per-step
-                                 ``trace``, the per-chunk ``qoi`` and the ``summary``. The file is rewritten after every chunk.
+                                 chunks' MINRES counts and the builds of the preconditioners), ``stopping`` (the
+                                 tests of the stopping rule), the per-step ``trace``, the per-chunk ``qoi``, the
+                                 per-chunk ``timing`` (the step range, the seconds of its compiled steps and the
+                                 seconds outside them before it, :class:`mrx.relaxation.loop.RelaxResult`) and the
+                                 ``summary``, whose ``stop`` is ``converged`` or ``steps``. The file is rewritten
+                                 after every chunk.
     checkpoints/state_<step>.h5  The descent state at the start and after every chunk
                                  (:func:`mrx.relaxation.loop.write_checkpoint`). ``best.h5`` holds the field with
                                  the lowest residual, since the last move of the mesh. With ``--mesh.align`` every
@@ -95,14 +111,14 @@ def main(cfg, fit=None):
     import mrx
     from mrx.relaxation.initial_conditions import initial_field
     from mrx.nullspace import compute_nullspaces
-    from mrx.paths import data_file, runs_root
+    from mrx.paths import compile_cache, data_file, runs_root
     from mrx.relaxation.loop import (BestState, initial_state, radial_cell_sq, read_checkpoint, read_field, relax,
                                      write_checkpoint)
     from mrx.relaxation import mesh_motion
     from mrx.relaxation.mesh_motion import install_checkpoint_map, write_map
-    from mrx.relaxation.physics import current, resistive_step, weak_pressure
+    from mrx.relaxation.physics import compute_force, pressure_values, resistive_step
     from mrx.relaxation.shells import (ERROR_BINS, build_shells, label, load_target, pressure_error, profile_cells,
-                                      target_beta)
+                                      shell_residual, target_beta)
     from mrx.relaxation.seeding import energy_seed
     from mrx.relaxation.twist import (AT_TARGET, build_slips, current_error, current_on_label, current_start,
                                       iota_newton, iota_residual, load_current_target, load_iota_target,
@@ -110,7 +126,9 @@ def main(cfg, fit=None):
     from mrx.flux_label import ANISOTROPY, LABEL_MARGIN, label_condition, radius_flux
 
     g, d, n, b, dr = cfg.geometry, cfg.descent, cfg.newton, cfg.budget, cfg.drive
-    print(f"[env] mrx from {mrx.__file__}  precision {mrx.DTYPE.name}  batch {g.max_batch or 'all'}", flush=True)
+    cache = compile_cache() if cfg.output.compile_cache else None
+    print(f"[env] mrx from {mrx.__file__}  precision {mrx.DTYPE.name}  batch {g.max_batch or 'all'}  "
+          f"compilation cache {cache or 'off'}", flush=True)
     out = cfg.output.out or os.path.join(runs_root(), "relax", time.strftime("%Y-%m-%d"), time.strftime("%H-%M-%S"))
     ckpt_dir = os.path.join(out, "checkpoints")
     os.makedirs(ckpt_dir, exist_ok=True)
@@ -294,11 +312,11 @@ def main(cfg, fit=None):
                 # mean of a function of the label
                 scale = dict(scale=pr.beta / beta)
                 p_q, beta = scale["scale"] * p_q, pr.beta
-            err, const = pressure_error(seq, weak_pressure(current(state.B_n, seq), state.B_n, seq), s_q, p_q,
+            err, const = pressure_error(seq, compute_force(state.B_n, seq)[1], s_q, p_q,
                                         ERROR_BINS)
             results["pressure"]["rebuilds"].append(dict(step=it, label_it=info, error=err, constant=const,
                                                         beta=beta, **scale, **record))
-            print(f"[pressure] step {it}: |p - p*| / |p*| {err:.3e} in the gauge <p> = <p*> (p = p_w + C, "
+            print(f"[pressure] step {it}: |p - p*| / |p*| {err:.3e} in the gauge <p> = <p*> (p + C, "
                   f"C {const:+.2e} max p*), beta {beta:.5e}, label CG {info}", flush=True)
             return p_q
     # --- the prescribed current: the poloidal flux slips as Newton unknowns, rebuilt every chunk. With --iota.target
@@ -426,15 +444,11 @@ def main(cfg, fit=None):
                   f"{time.perf_counter() - t:.0f}s", flush=True)
     params["start_step"] = it0
     kwargs = cfg.relax_kwargs()
-    if targets:
-        # the force residual does not see the shells or the slips, so its floor does not end a run that still
-        # approaches its target
-        kwargs["floor_tol"] = 0.0
     newton = 'Gauss-Newton penalty=%g tol=%.1e maxiter=%d mass-solve-tol=%.0e' % (
         n.penalty, n.tol, n.maxiter, n.mass_solve_tol)
     print(f"\n=== {newton if d.newton else 'gradient descent'}"
           f"  smoothing@{ts.velocity_smoothing_scale:.3e}  steps<={b.steps} chunk={b.chunk} "
-          f"floor-tol={kwargs['floor_tol']:.1e}"
+          f"force-tol={kwargs['force_tol']:.1e}"
           + (f"  drive: resistivity={dr.resistivity:g} h_r^2" if dr else "") + " ===", flush=True)
 
     # --- the run, in one call: before every chunk the mesh moves when a move is due and the label, the shells and
@@ -479,8 +493,8 @@ def main(cfg, fit=None):
         if first:
             # the continuation starts from the start field's own values
             if pr:
-                p_w = weak_pressure(current(state.B_n, seq), state.B_n, seq)
-                cont["p0"] = np.asarray(seq.even.evaluate_at_quadrature(p_w, 0))[:, 0]
+                # its constant does no work on the shells, whose divergences have zero mean
+                cont["p0"] = np.asarray(pressure_values(compute_force(state.B_n, seq)[1], seq))
             if cfg.iota:
                 cont["r0"] = np.asarray(iota_residual(seq, state.B_n, s_q, iota_star, cells + 2)(state.B_n)[0],
                                         dtype=np.float64)
@@ -530,9 +544,10 @@ def main(cfg, fit=None):
             ts_try, todo = build(1.0)
         ts = ts_try
         if pr:
-            results["pressure"]["rebuilds"][-1]["shell_it"] = todo["shell_it"]
+            rows = shell_residual(seq, state.B_n, ts.shells)
+            results["pressure"]["rebuilds"][-1].update(shell_it=todo["shell_it"], rows=rows)
             print(f"[pressure] step {it}: shell gradients, Poisson CG {min(todo['shell_it'])} .. "
-                  f"{max(todo['shell_it'])}", flush=True)
+                  f"{max(todo['shell_it'])}, shell rows |r| / |g_p| {rows:.3e}", flush=True)
         if cu_slips:
             record_current(it, todo["mu"], info)
         if cfg.iota:
@@ -547,6 +562,35 @@ def main(cfg, fit=None):
         results.setdefault("rebuild_wall", []).append(time.perf_counter() - t_rebuild)
         return state, ts
 
+    def settled(it):
+        """Whether the outer loops have settled at the chunk boundary ``it``, asked after its rebuild: the targets are
+        on in full, no move of the mesh and no seed happened at ``it`` or is pending, and the residuals the rebuild
+        measured at ``it`` are within --iota.tol, --pressure.tol and --current.tol. A held iota loop measured nothing,
+        so it has not settled. The test goes into the record under ``stopping``."""
+        rec = dict(step=it, t=cont["t"])
+        ok = cont["t"] >= 1.0 and not seed_pending
+        if mm and results["mesh"]["moves"] and results["mesh"]["moves"][-1]["step"] == it:
+            rec["moved"], ok = True, False
+        if cfg.iota:
+            if results["iota"].get("seed_step") == it:
+                rec["seeded"], ok = True, False
+            last = results["iota"]["rebuilds"][-1] if results["iota"]["rebuilds"] else None
+            rec["iota_r_max"] = last["r_max"] if last is not None and last["step"] == it else None
+            ok = ok and rec["iota_r_max"] is not None and rec["iota_r_max"] <= cfg.iota.tol
+        if pr:
+            rec["pressure_rows"] = results["pressure"]["rebuilds"][-1]["rows"]
+            ok = ok and rec["pressure_rows"] < pr.tol
+        if cu_slips:
+            rec["current_error"] = results["current"]["rebuilds"][-1]["error"]
+            ok = ok and rec["current_error"] < cu.tol
+        rec["settled"] = ok
+        results.setdefault("stopping", []).append(rec)
+        print(f"[stop] step {it}: force residual below {b.force_tol:.1e}, outer loops "
+              + ("settled" if ok else "not settled") + ": "
+              + ", ".join(f"{k} {v:.3e}" if isinstance(v, float) else f"{k} {v}" for k, v in rec.items()
+                          if k not in ("step", "settled")), flush=True)
+        return ok
+
     def save(res):
         """Write the checkpoint of this step, then rewrite relax.json with the run so far."""
         it = it0 + res.steps
@@ -557,7 +601,7 @@ def main(cfg, fit=None):
             built.update(last=float(nit.mean()), cap=bool(nit.max() >= n.maxiter))
         last = {k: v[-1] for k, v in qoi.items() if k not in ("it", "wall")}
         results.update(
-            trace=trace, qoi=qoi,
+            trace=trace, qoi=qoi, timing=res.timing,
             summary=dict(steps=res.steps, stop=res.stop, wall=res.wall,
                          E0=qoi["E"][0], E_removed=qoi["E"][0] - qoi["E"][-1], F_final=trace["F"][-1],
                          resid_final=trace["resid"][-1],
@@ -571,8 +615,11 @@ def main(cfg, fit=None):
             json.dump(results, fh, indent=1)
 
     seed_pending = bool(cfg.iota and cfg.seed)
-    res = relax(state, ts, it0=it0, on_chunk=save, rebuild=rebuild if targets or mm else None, **kwargs)
+    res = relax(state, ts, it0=it0, on_chunk=save, rebuild=rebuild if targets or mm else None,
+                settled=settled if targets or mm else None, **kwargs)
     state, it = res.state, it0 + res.steps
+    # a run that stopped at a rebuild handed that boundary to save while still running
+    results["summary"]["stop"] = res.stop
     if targets:
         # the end state against the targets, and what the steps removed of the energy less the targets' work
         s_q, info = label_of(state)
@@ -590,7 +637,7 @@ def main(cfg, fit=None):
             results["iota"]["end"] = dict(step=it, label_it=info, r=r.tolist(), r_max=float(np.abs(r).max()))
             print(f"[iota] step {it}: weak residual max {np.abs(r).max():.3e} at the end", flush=True)
             results["summary"].update(iota_r_max=float(np.abs(r).max()))
-        write()
+    write()
     checkpoint("best.h5", initial_state(res.state.best.B, ts, step=int(res.state.best.step)),
                int(res.state.best.step))
     print(f"wrote {out}/relax.json and {ckpt_dir}/ (best.h5: step {int(res.state.best.step)}, "
