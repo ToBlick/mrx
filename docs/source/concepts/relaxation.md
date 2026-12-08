@@ -196,14 +196,15 @@ number, the iteration counts) goes into the trace, not the state.
 `initial_state(B, ts)` evaluates the force once, so the first step's solves
 start warm.
 
-`relax(state, ts, steps, chunk, it0, force_tol, on_chunk, rebuild, settled)` runs the steps
+`relax(state, ts, steps, chunk, it0, tol, on_chunk, rebuild, settled)` runs the steps
 in compiled chunks (one `lax.scan` of `chunk` steps, returning the per-step
 trace). Before every chunk it calls `rebuild`, which returns the state and the
 stepper of the chunk (an outer loop sets its targets there). After every chunk it samples the diagnostics once per chunk (`sample`: energy, force
 residual, helicity, `||J||/||B||`, `int J . B`, all at the
 current field), calls `on_chunk`, and stops at the first boundary at which
-the field's `resid` is below `force_tol` and `settled(it)`, asked after the
-rebuild there, says the outer loops have settled, or after `steps`. It returns a
+the merit of the field (`state_merit`, `mrx.relaxation.merit`), taken after
+the rebuild there, is below `tol` and `settled(it)` lets it stop, or after
+`steps`. It returns a
 `RelaxResult` (the state, the trace, the samples, the stopping reason, the
 times of the chunks).
 `write_checkpoint` / `read_checkpoint` store and restore a state as one
