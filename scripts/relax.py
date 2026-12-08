@@ -140,7 +140,7 @@ def main(cfg, fit=None):
                              "it with --geometry.zeta phi")
 
     pr, cu = cfg.pressure, cfg.current
-    # the profile space of the targets and the loop: --pressure.cells, or half the mesh's radial cells
+    # the profile space of the targets and the loop: --pressure.cells, or a quarter of the mesh's radial cells
     cells = profile_cells(seq) if pr.cells is None else pr.cells
     params["profile_cells"] = cells
 
