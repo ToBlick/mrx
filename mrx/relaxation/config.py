@@ -21,9 +21,8 @@ import tyro
 from mrx.flux_label import ANISOTROPY
 from mrx.paths import data_file
 from mrx.relaxation.newton import NEWTON_MASS_SOLVE_TOL, NEWTON_MAXITER, NEWTON_PENALTY, NEWTON_TOL
-from mrx.relaxation.loop import FORCE_TOL
-from mrx.relaxation.shells import LABEL_TOL, SHELL_TOL
-from mrx.relaxation.twist import CURRENT_TOL, IOTA_TOL
+from mrx.relaxation.merit import MERIT_TOL
+from mrx.relaxation.shells import LABEL_TOL
 
 
 class Symmetry(StrEnum):
@@ -64,6 +63,8 @@ class Geometry:
     """The cell boundaries in zeta, increasing from 0 to 1, instead of a uniform grid."""
     graded: bool = False
     """The graded polar space: fewer theta cells on the rings near the axis (see mrx.geometry.build_sequence)."""
+    axis_order: Optional[int] = None
+    """The polynomial degree K of the polar axis functions of the fields and the map, at most the spline degree: the fields are C^K at the axis (see mrx.derham_sequence.DeRhamSequence). 1 is the classical C^1 polar space. Unset, the spline degree."""
     map_theta: Optional[int] = None
     """The theta cells of the map on every ring, n_theta / 2^l. Unset, n_theta (see mrx.geometry.build_sequence)."""
     precision: Literal["float64", "float32"] = "float64"
@@ -100,7 +101,7 @@ class Geometry:
         mrx.MAP_BATCH_SIZE_INNER = self.max_batch
         return build_sequence(self.path, self.resolution, self.spline_degree, self.solve_maxiter,
                               tol=self.solve_tol, knots=self.knots, symmetry=str(self.symmetry), graded=self.graded,
-                              map_theta=self.map_theta, zeta=self.zeta)
+                              map_theta=self.map_theta, zeta=self.zeta, axis_order=self.axis_order)
 
 
 @dataclass(frozen=True)
@@ -108,8 +109,6 @@ class Iota:
     """Target rotational transform: an outer loop updates the target of the prescribed current by a Newton step on the transform's weak residual (mrx.relaxation.twist.iota_newton) before every chunk, from the transform the field has on its flux label. Its flux label is the one of --pressure.anisotropy and --pressure.label-tol."""
     target: Optional[str] = None
     """A wout or a VMEC input namelist with NCURR = 0 whose transform the relaxation ends at. A namelist with NCURR = 1 prescribes the current, see --current.target. Unset, the run keeps the start's poloidal fluxes."""
-    tol: float = IOTA_TOL
-    """The run stops (see --budget.force-tol) only once the largest local mean of the transform's miss, the weak residual max_j |r_j| the loop measures before its step, is at most this (mrx.relaxation.twist.IOTA_TOL)."""
 
     def __bool__(self):
         return self.target is not None
@@ -171,8 +170,12 @@ class Budget:
     """The maximum number of steps. Unset, it is 100 for Newton and 2000 for gradient descent."""
     chunk: Optional[int] = None
     """The number of steps per chunk. Diagnostics, checkpoints and the stopping test run once per chunk, and --budget.steps must be a multiple of it. Unset, it is 10 for Newton and 200 for gradient descent."""
-    force_tol: float = FORCE_TOL
-    """Stop at the first chunk boundary at which the squared normalised force residual ||F||^2 / ||grad(B^2/2)||^2 of the field is below this and every active outer loop has settled (--iota.tol, --pressure.tol, --current.tol, the last of the --budget.stages, no move of the mesh and no seed pending). 0 runs all of --budget.steps."""
+    tol: Annotated[float, tyro.conf.arg(name="tol", prefix_name=False)] = field(default=MERIT_TOL, metadata=dict(record="tol"))
+    """Stop at the first chunk boundary at which the merit of the field is below this: m^2 = r^T D^-1 r / E, the right-hand side r of the Newton system with the targets (force, shells, slips) in its preconditioner D^-1, relative to the field energy E (mrx.relaxation.merit). The merit holds every row, so an outer loop that still moves its target keeps it up. Not at a boundary with a move of the mesh, a seed (or one pending) or before the last of the --budget.stages. 0 runs all of --budget.steps."""
+    stall: Annotated[int, tyro.conf.arg(name="stall", prefix_name=False)] = field(default=5, metadata=dict(record="stall"))
+    """Below the merit 1e-5 (mrx.relaxation.merit.MERIT_TOL) a run to a tighter --tol stops as stalled at the first chunk boundary at which the best merit of the last this many boundaries is above 0.9 times the best before them (mrx.relaxation.merit.stalled). 0 never stalls."""
+    outer_tol: Annotated[Optional[float], tyro.conf.arg(name="outer-tol", prefix_name=False)] = field(default=None, metadata=dict(record="outer_tol"))
+    """With --iota.target the run also needs the iota loop's next step to be small: the change of the equilibrium the step of the current target would make, in the merit's norm, m_out (mrx.relaxation.twist.outer_step_merit), below this. Unset, --tol."""
     stages: int = 1
     """Bring the targets (the pressure of --pressure.target, the current of --current.target, the transform of --iota.target) in over this many stages from the start field's own values, one stage per chunk boundary: the targets at stage k are (1 - t) times the start's plus t times the prescribed ones, t = k / stages. 1 puts them on at once."""
 
@@ -215,9 +218,7 @@ class Pressure:
     label_tol: float = LABEL_TOL
     """The relative tolerance of that label's solve."""
     label_check: bool = True
-    """Stop a fresh run that needs the flux label (targets or a seed) when its start field's transform is too small for it: (iota a / R)^2 below 100 kperp (mrx.flux_label.label_condition), the vacuum of an axisymmetric domain for one. --pressure.no-label-check makes it a warning."""
-    tol: float = SHELL_TOL
-    """The run stops (see --budget.force-tol) only once the relative residual of the shell rows, the moments of p - p* over those of p* (mrx.relaxation.shells.shell_residual), is below this."""
+    """Stop a fresh run that needs the flux label (targets or a seed) when its start field's transform is too small for it: (iota a / R)^2 below 100 kperp (mrx.flux_label.label_check), the vacuum of an axisymmetric domain for one. --pressure.no-label-check makes it a warning."""
     cells: Optional[int] = None
     """The number of cells of the profile space, cubic splines in s with breakpoints uniform in s, shared by the pressure (the shells), the current (the slips), the transform's loop and the fit of scripts/pressure_fit.py (mrx.relaxation.shells.profile_basis). Unset, a quarter of the mesh's radial cells, rounded up (mrx.relaxation.shells.profile_cells)."""
 
@@ -236,8 +237,6 @@ class Current:
     """The current to reach: file (the current of the geometry file's field on its flux label) or a VMEC input namelist with NCURR = 1 (CURTOR times its PCURR_TYPE profile of AC, or of AC_AUX_S and AC_AUX_F). Unset, the run keeps the start's poloidal fluxes."""
     scale: float = 1.0
     """Multiply the target by this factor."""
-    tol: float = CURRENT_TOL
-    """The run stops (see --budget.force-tol) only once the current's moments are within this of the target's, relative in L2 in s (mrx.relaxation.twist.current_error, absolute in T m against a zero target)."""
     start: Optional[CurrentStart] = None
     """Add the target current to the start field along the field, J = sigma(s) B with sigma = (mu0 I*)'(s) / Phi, by one 1-form Hodge solve (mrx.relaxation.twist.current_start): the start carries the target current and keeps the surfaces of the file's field to first order. The sum is the start field, whose magnetic axis the first move of --mesh.align puts the pole on. The current part of the stages of --budget.stages is then at its target from the first. label takes s from the start field's flux label, radius from the toroidal flux inside the mesh's logical surfaces, for an axisymmetric vacuum, whose flux label is degenerate. With --iota.target the current target is the start's only: the iota loop starts from it and holds it until the field is first at an equilibrium. Unset, the file's field is the start field."""
 
@@ -330,10 +329,9 @@ class RelaxConfig:
                            resistivity=self.drive.resistivity * radial_cell_sq(seq))
 
     def relax_kwargs(self):
-        """Return the keyword arguments ``steps``, ``chunk`` and ``force_tol`` for
-        :func:`~mrx.relaxation.loop.relax`."""
+        """Return the keyword arguments ``steps``, ``chunk``, ``tol`` and ``stall`` for :func:`~mrx.relaxation.loop.relax`."""
         b = self.budget
-        return dict(steps=b.steps, chunk=b.chunk, force_tol=b.force_tol)
+        return dict(steps=b.steps, chunk=b.chunk, tol=b.tol, stall=b.stall)
 
     @property
     def params(self) -> dict:

@@ -18,30 +18,33 @@ import pytest
 
 from mrx.flux_label import ANISOTROPY
 from mrx.precision import DTYPE, eps
-from mrx.relaxation.loop import FORCE_TOL, TimeStepper, initial_state, relax
+from mrx.relaxation.loop import TimeStepper, initial_state, relax
+from mrx.relaxation.merit import MERIT_TOL
 from mrx.relaxation.physics import compute_force, current
-from mrx.relaxation.shells import (ERROR_BINS, SHELL_TOL, build_shells, label, pressure_error, profile_cells,
-                                  shell_residual)
-from mrx.relaxation.twist import (IOTA_TOL, current_on_label, iota_fit, iota_newton, iota_residual,
-                                 project_iota_target)
+from mrx.relaxation.shells import ERROR_BINS, build_shells, label, pressure_error, profile_cells
+from mrx.relaxation.twist import current_on_label, iota_fit, iota_newton, iota_residual, project_iota_target
 from test.conftest import field_error
 
-#: The projections: the field, the weak current against the projected exact current, the pressure against the
-#: exact pressure, the largest local mean of the transform's miss over the largest transform and the projection of
-#: the flux ratios: 2.3e-3, 1.95e-2, 4.5e-3, 3.6e-5 and 6.0e-5 measured on the tokamak (12,16,8), 5 profile cells, in
-#: float64 and float32 (2026-11-23, the 3-form pressure 2026-11-24: the weak 0-form pressure was 9.7e-3).
-BANDS = dict(B=3e-3, J=2.5e-2, p=6e-3, iota=7e-5, iota_fit=8e-5)
-#: The end of the run with the exact targets: the pressure against the projected target, 3.4e-3 (the weak 0-form
-#: pressure was 9.2e-3), and the transform's weak residual, 7.5e-7 when the stopping rule ends the run after 15 steps
-#: (rebuilds at 0, 5, 10, 15: shell rows 5.5e-3, 4.5e-5, 3.1e-6, 1.5e-7, iota r_max 3.7e-5, 4.4e-4, 1.4e-5, 6.0e-7,
-#: float64, 2026-11-24).
-TARGET_BANDS = dict(p=4.5e-3, iota=2e-6)
+#: The projections: the field, the weak current against the projected exact current, the pressure against the exact
+#: pressure, the largest local mean of the transform's miss over the largest transform and the projection of the flux
+#: ratios: 5.09e-3, 6.52e-2, 1.03e-2, 4.7e-5 and 5.9e-5 measured on the tokamak (12,16,8), 5 profile cells, float64,
+#: at the fixture's axis order K = p = 2 (2026-12-04). At K = 1 the first three were 2.3e-3, 1.95e-2, 4.5e-3
+#: (2026-11-23, the 3-form pressure 2026-11-24). The field's loss at K = 2 is the space's: the L2 best approximation of
+#: the exact field in the 2-forms is 4.5e-3 against 1.9e-3 at K = 1 (1.7e-3 against 0.67e-3 on (18,24,8), the same
+#: order), 88 % of it in the two radial cells the axis functions' derivative rings take. At p = 3 the best
+#: approximation is 8.7e-4 at K = 3 against 7.4e-4 at K = 1.
+BANDS = dict(B=7e-3, J=8e-2, p=1.4e-2, iota=7e-5, iota_fit=8e-5)
+#: The end of the run with the exact targets, stopped by the merit after 10 steps: the pressure against the projected
+#: target 3.4e-3 and the transform's weak residual 1.7e-5 (boundaries at 5 and 10: merit 2.9e-5 and 1.9e-6, the slips'
+#: part of m^2 0.99 and 0.91, iota r_max 4.4e-4 and 1.4e-5, the loop's step m_out 3.5e-5 and 2.1e-6, float64,
+#: 2026-11-24). 71 s on 8 CPU cores.
+TARGET_BANDS = dict(p=4.5e-3, iota=2.5e-5)
 #: The size of the smooth perturbation of the Newton run, relative to the field.
 PERTURBATION = 1e-3
 #: Newton steps of the runs: the perturbed field is below the bar after 3 (9.3e-9), the exact targets after 3 with one
 #: more rebuild of the loop.
 STEPS = 5
-#: The cap on the chunks of the run with the exact targets, which ends by the stopping rule.
+#: The cap on the chunks of the run with the exact targets, which ends on its merit.
 CHUNKS = 8
 #: The squared force residual an equilibrium is below (the production bar of the mesh moves).
 BAR = 1e-8
@@ -149,34 +152,39 @@ def test_the_exact_targets_are_a_fixed_point(eq, seq, b0):
     """Newton steps from ``b0`` in chunks with the exact pressure as the shells' target and the exact transform,
     projected onto the profile space as production does (:func:`mrx.relaxation.twist.project_iota_target`), as the
     target of the iota loop (:func:`mrx.relaxation.twist.iota_newton` before each chunk, from the current ``b0``
-    carries), both on the field's label rebuilt before each chunk, until the stopping rule of production ends the run
-    (the force residual below :data:`~mrx.relaxation.loop.FORCE_TOL`, the iota loop's weak residual at most
-    :data:`~mrx.relaxation.twist.IOTA_TOL` and the shell rows below :data:`~mrx.relaxation.shells.SHELL_TOL`) before
-    the cap of :data:`CHUNKS` chunks: they descend, stop by the rule, end below :data:`BAR`, at the pressure and the
+    carries), both on the field's label rebuilt before each chunk, until the merit of the field with the rebuilt targets
+    falls below production's :data:`~mrx.relaxation.merit.MERIT_TOL` (:func:`mrx.relaxation.loop.state_merit`) and the
+    size of the loop's next step in the merit's norm too (:func:`mrx.relaxation.twist.outer_step_merit`) before
+    the cap of :data:`CHUNKS` chunks: they descend, stop on the merit, end below :data:`BAR`, at the pressure and the
     projected transform within :data:`TARGET_BANDS` and as close to the exact field as the projection, within 1.1
-    times the error of ``b0``."""
+    times the error of ``b0``. Every step's merit is in the trace with its blocks."""
     _float64_only()
     ts = TimeStepper(seq=seq, newton=True)
     p_star = _p_star(eq)
     _, T0, _ = label(seq, b0, ANISOTROPY)
     target = [np.asarray(current_on_label(seq, b0, T0, profile_cells(seq)), dtype=np.float64)]
     iota_star = project_iota_target(eq.iota, profile_cells(seq) + 2)
-    measured = []           # the shell rows and the loop's weak residual at every rebuild
+    loop = []               # the loop's weak residual and the size of its step at every rebuild
+    columns = [None]        # the loop's columns, solved at its first step and held, as production does
 
     def rebuild(state, it):
         s_q, T, _ = label(seq, state.B_n, ANISOTROPY)
         shells, _ = build_shells(seq, state.B_n, s_q, p_star(s_q), ts.newton_penalty, ts.newton_mass_solve_tol)
         ts_k = ts.with_shells(shells)
-        slips, target[0], rec = iota_newton(seq, state.B_n, T, s_q, iota_star, ts_k, target[0])
-        measured.append((it, shell_residual(seq, state.B_n, shells), rec["r_max"]))
+        slips, target[0], rec, columns[0] = iota_newton(seq, state.B_n, T, s_q, iota_star, ts_k, target[0],
+                                                        C=columns[0])
+        loop.append((rec["r_max"], rec["m_out"]))
         return state, ts_k.with_slips(slips)
 
     def settled(it):
-        return measured[-1][1] < SHELL_TOL and measured[-1][2] <= IOTA_TOL
-    res = relax(initial_state(b0, ts), ts, steps=CHUNKS * STEPS, chunk=STEPS, force_tol=FORCE_TOL, rebuild=rebuild,
+        return loop[-1][1] < MERIT_TOL
+    res = relax(initial_state(b0, ts), ts, steps=CHUNKS * STEPS, chunk=STEPS, tol=MERIT_TOL, rebuild=rebuild,
                 settled=settled, verbose=False)
-    print("\n  rebuilds (step, shell rows, iota r_max): "
-          + ", ".join(f"({it}, {rows:.1e}, {r:.1e})" for it, rows, r in measured) + f", stop {res.stop} at {res.steps}")
+    print("\n  merit per step " + " ".join(f"{m:.1e}" for m in res.trace["merit"])
+          + "\n  boundaries (step, merit, F S Y parts of m^2, iota r_max, m_out): "
+          + ", ".join(f"({c['step']}, {c['merit']:.1e}, {c['F'] / c['merit'] ** 2:.2f} {c['S'] / c['merit'] ** 2:.2f} "
+                      f"{c['Y'] / c['merit'] ** 2:.2f}, {r:.1e}, {mo:.1e})" for c, (r, mo) in zip(res.checks, loop[1:]))
+          + f", stop {res.stop} at {res.steps}")
     assert res.stop == "converged" and res.steps < CHUNKS * STEPS
     resid = _descends(res, 1e3 * eps() ** 2)
     B = res.state.B_n

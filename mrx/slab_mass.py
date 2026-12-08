@@ -39,12 +39,13 @@ from __future__ import annotations
 
 import numpy as np
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 
 from mrx.extraction_operators import ring_layout
 from mrx.precision import PRECOND_DTYPE, eps
-from mrx.metric_lumping import PROBE_BATCH, _kron_mass_model_1d, _parity_split
+from mrx.metric_lumping import PROBE_BATCH, _kron_mass_model_1d
 from mrx.pytree import register_arrays
 
 #: Storage precision of the slab factors, :data:`mrx.precision.PRECOND_DTYPE`. The vectors and the solves
@@ -129,8 +130,8 @@ def _layout(E, shapes, rows, records, groups=GROUPS):
 
 
 def _probe(apply, idx, sizes, n, info, w):
-    """The blocks of the slab matrices of one group, from colored unit vectors: slabs ``ncz >= 5`` apart and blocks 5
-    apart in one probe, one column position at a time. The result is the pair of functions ``s -> D[:, s]`` and
+    """The blocks of the slab matrices of one group, from colored unit vectors: slabs at least 5 apart
+    (:func:`_slab_colors`) and blocks 5 apart in one probe, one column position at a time. The result is the pair of functions ``s -> D[:, s]`` and
     ``s -> Lo[:, s]`` that return the diagonal block and the sub-diagonal block (block ``s`` against ``s - 1``) of
     radial block ``s`` of every slab, dense with shape ``(n_slabs, b, b)``, ``D`` symmetrised and with unit padding.
 
@@ -140,7 +141,6 @@ def _probe(apply, idx, sizes, n, info, w):
     below them couple to whole rings and are kept dense, ``n_slabs nd b^2`` numbers. Raises if the slab blocks are not
     block tridiagonal or if the mass reaches beyond the band."""
     nz, ns, b = idx.shape
-    ncz = next(c for c in range(5, nz + 1) if nz % c == 0)
     idx_p = jnp.asarray(np.concatenate([idx, np.full((nz, 1, b), n)], axis=1))     # block ns: padding only
     nsel = -(-ns // 5)
     nd = int(np.flatnonzero(info[2][idx[0]].any(-1)).max(initial=-1)) + 1
@@ -155,46 +155,16 @@ def _probe(apply, idx, sizes, n, info, w):
         tables.append(jnp.asarray(np.concatenate([rows, np.full((1,) + rows.shape[1:], b)]).astype(np.int32)))
         kept.append(jnp.asarray(np.concatenate([mask | dense[:, None, None], np.ones((1, b, b), bool)])))
 
-    @jax.jit
-    def one(D, Lo, Dd, Lod, js, ss):
-        cols = idx_p[js][:, ss]
-        below = jnp.minimum(ss + 1, ns)
-
-        def column(t):
-            x = jnp.zeros(n + 1).at[cols[:, :, t]].set(1.0).at[n].set(0.0)
-            y = jnp.concatenate([apply(x[:n]), jnp.zeros(1)])
-            out, dropped = [], 0.0
-            for s, table, keep in ((ss, tables[0], kept[0]), (below, tables[1], kept[1])):
-                block = y[idx_p[js][:, s]]
-                padded = jnp.concatenate([block, jnp.zeros(block.shape[:2] + (1,))], -1)
-                at = jnp.broadcast_to(table[s, t][None], block.shape[:2] + table.shape[-1:])
-                out.append(jnp.take_along_axis(padded, at, -1))
-                dropped = jnp.maximum(dropped, jnp.max(jnp.abs(jnp.where(keep[s, :, t][None], 0.0, block))))
-            two = jnp.where((ss + 2 < ns)[None, :, None], y[idx_p[js][:, jnp.minimum(ss + 2, ns)]], 0.0)
-            # the rows of the dense blocks i and i + 1
-            near = [y[idx_p[js][:, i:i + 2]] for i in range(nd)]
-            return out[0], out[1], dropped, jnp.max(jnp.abs(two)), near
-        vd, vl, dropped, far, near = jax.lax.map(column, jnp.arange(b), batch_size=PROBE_BATCH)
-        jj = js[:, None]
-        D = D.at[jj, ss[None, :]].set(jnp.moveaxis(vd, 0, 2), mode="drop")
-        Lo = Lo.at[jj, jnp.where(ss + 1 < ns, ss + 1, ns + 5)[None, :]].set(jnp.moveaxis(vl, 0, 2), mode="drop")
-        for i, rows in enumerate(near):
-            hit = jnp.any(ss == i)
-            rows = jnp.moveaxis(rows, 0, -1)
-            Dd = Dd.at[js, i].set(jnp.where(hit, rows[:, 0], Dd[js, i]))
-            Lod = Lod.at[js, i].set(jnp.where(hit, rows[:, 1], Lod[js, i]))
-        return D, Lo, Dd, Lod, jnp.max(dropped), jnp.max(far)
-
     D = jnp.zeros((nz, ns, b, tables[0].shape[-1]))
     Lo = jnp.zeros((nz, ns, b, tables[1].shape[-1]))
     Dd, Lod = jnp.zeros((nz, nd, b, b)), jnp.zeros((nz, nd, b, b))
     dropped = far = 0.0
-    for cz in range(ncz):
-        js = jnp.asarray(np.arange(cz, nz, ncz))
+    for js in _slab_colors(nz):
+        js = jnp.asarray(js)
         for cs in range(5):
             ss = np.arange(cs, ns, 5)
             ss = jnp.asarray(np.concatenate([ss, np.full(nsel - ss.size, ns)]))      # pad with the padding block
-            D, Lo, Dd, Lod, d, f = one(D, Lo, Dd, Lod, js, ss)
+            D, Lo, Dd, Lod, d, f = _probe_step(apply, idx_p, tables, kept, D, Lo, Dd, Lod, js, ss, n, nd)
             dropped, far = max(dropped, float(d)), max(far, float(f))
     scale = max(float(jnp.max(jnp.abs(D))), float(jnp.max(jnp.abs(Dd), initial=0.0)))
     # outside the band and beyond the next block the mass is zero, so what the probe sees there is round-off
@@ -215,6 +185,74 @@ def _probe(apply, idx, sizes, n, info, w):
     def lower(s):
         return Lod[:, s - 1] if 1 <= s <= nd else unpack(Lo[:, s], tables[1][s])
     return diagonal, lower
+
+
+def _slab_colors(nz):
+    """The slabs ``0 .. nz - 1`` (periodic) in groups whose members are at least 5 apart, the fewest groups of the form
+    below. A group is every ``m``-th slab, ``m >= 5``. If ``m`` does not divide ``nz`` and the remainder ``r = nz mod m``
+    is below 5, the last slab of each of the first ``r`` groups is less than 5 from the group's first slab across the
+    period, and those ``r`` slabs are groups of their own. So ``m + r`` groups. Among counts that tie the smallest
+    divisor of ``nz`` wins. A probe costs one mass apply per column of a group, so the count sets the cost of the
+    build: a prime factor ``nz / 2 = 43`` (n_zeta 86) made the divisor alone take 43 groups where 6 do (2026-12-04)."""
+    def count(m):
+        r = nz % m
+        return m + (r if 0 < r < 5 else 0)
+    divisor = next(c for c in range(5, nz + 1) if nz % c == 0)
+    m = min(range(5, divisor), key=count, default=divisor)
+    m = m if count(m) < divisor else divisor
+    r = nz % m if 0 < nz % m < 5 else 0
+    groups = [np.arange(c, nz, m) for c in range(m)]
+    return [g[:-1] for g in groups[:r]] + groups[r:] + [g[-1:] for g in groups[:r]]
+
+
+@eqx.filter_jit
+def _probe_step(apply, idx_p, tables, kept, D, Lo, Dd, Lod, js, ss, n, nd):
+    """One probe of :func:`_probe`: the colored unit vectors of the slabs ``js`` and the radial blocks ``ss``, one column
+    position at a time, applied and written into the band columns ``D``, ``Lo`` and the dense blocks ``Dd``, ``Lod``.
+    Returns those and the largest entry dropped from the band and found beyond the next block. ``apply`` is a pytree
+    (:class:`_ProbedMass`), so the geometry is an input of the compiled program, not a constant in it, and a new map
+    of the same resolution reuses it."""
+    nz, ns1, b = idx_p.shape
+    ns = ns1 - 1
+    cols = idx_p[js][:, ss]
+    below = jnp.minimum(ss + 1, ns)
+
+    def column(t):
+        x = jnp.zeros(n + 1).at[cols[:, :, t]].set(1.0).at[n].set(0.0)
+        y = jnp.concatenate([apply(x[:n]), jnp.zeros(1)])
+        out, dropped = [], 0.0
+        for s, table, keep in ((ss, tables[0], kept[0]), (below, tables[1], kept[1])):
+            block = y[idx_p[js][:, s]]
+            padded = jnp.concatenate([block, jnp.zeros(block.shape[:2] + (1,))], -1)
+            at = jnp.broadcast_to(table[s, t][None], block.shape[:2] + table.shape[-1:])
+            out.append(jnp.take_along_axis(padded, at, -1))
+            dropped = jnp.maximum(dropped, jnp.max(jnp.abs(jnp.where(keep[s, :, t][None], 0.0, block))))
+        two = jnp.where((ss + 2 < ns)[None, :, None], y[idx_p[js][:, jnp.minimum(ss + 2, ns)]], 0.0)
+        # the rows of the dense blocks i and i + 1
+        near = [y[idx_p[js][:, i:i + 2]] for i in range(nd)]
+        return out[0], out[1], dropped, jnp.max(jnp.abs(two)), near
+    vd, vl, dropped, far, near = jax.lax.map(column, jnp.arange(b), batch_size=PROBE_BATCH)
+    jj = js[:, None]
+    D = D.at[jj, ss[None, :]].set(jnp.moveaxis(vd, 0, 2), mode="drop")
+    Lo = Lo.at[jj, jnp.where(ss + 1 < ns, ss + 1, ns + 5)[None, :]].set(jnp.moveaxis(vl, 0, 2), mode="drop")
+    for i, rows in enumerate(near):
+        hit = jnp.any(ss == i)
+        rows = jnp.moveaxis(rows, 0, -1)
+        Dd = Dd.at[js, i].set(jnp.where(hit, rows[:, 0], Dd[js, i]))
+        Lod = Lod.at[js, i].set(jnp.where(hit, rows[:, 1], Lod[js, i]))
+    return D, Lo, Dd, Lod, jnp.max(dropped), jnp.max(far)
+
+
+class _ProbedMass(eqx.Module):
+    """The mass apply ``x -> M_k x`` that :func:`_probe` probes. On a half-period sequence the mass is exact only per
+    parity, so it is applied to the even and the odd part of ``x`` and the two are summed."""
+    mass: object
+    projector: object
+
+    def __call__(self, x):
+        if self.projector is None:
+            return self.mass @ x
+        return sum(self.mass @ self.projector.post(x, s) for s in (1.0, -1.0))
 
 
 @jax.jit
@@ -376,15 +414,10 @@ class SlabMass:
         n = E.forward_shape[0]
         self._n = n
         shapes = [tuple(int(v) for v in s) for s in getattr(seq, f"basis_{k}").shape]
-        split = _parity_split(seq, k)
-        mass = seq.M[k]
-
-        def apply_mass(x):
-            # exact only per parity on a half-period sequence, so the probe sums the two parts
-            return mass @ x if split is None else sum(mass @ part for part in split(x))
+        apply_mass = _ProbedMass(seq.M[k], seq.free_projector(k) if seq.half_period else None)
         mass_1d = _kron_mass_model_1d(seq, k)
         layouts, info = _layout(E, shapes, seq.p, ring_layout(getattr(seq, f"basis_{k}"), seq.dirichlet,
-                                                               seq.theta_counts))
+                                                               seq.theta_counts, seq.axis_order))
         # the mass couples degrees of freedom less than p + 1 theta cells apart
         blocks = [_probe(apply_mass, idx, sizes, n, info, seq.p + 1) for idx, sizes in layouts]
         nz, ns, b = layouts[0][0].shape

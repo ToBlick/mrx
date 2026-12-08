@@ -30,7 +30,8 @@ once), recorded under ``continuation`` in ``relax.json``.
 With ``--iota.target`` the relaxation ends at the rotational transform of a wout or of a VMEC input namelist with
 NCURR = 0. The transform is no control of the energy: it sets the target of the prescribed current in an outer loop.
 Before every chunk the transform's weak residual on the flux label is measured and the current target takes a Newton
-step, with its matrix from the Gauss-Newton step's response to the target (:func:`mrx.relaxation.twist.iota_newton`).
+step, with its matrix from the Gauss-Newton step's response to the target (:func:`mrx.relaxation.twist.iota_newton`),
+solved at the loop's first step and held for the run: a chord step on the exact miss, for a loop that solves for a root.
 The loop starts from the current the field carries. With ``--current.start`` it starts from ``--current.target``,
 the current the start adds, and owns it from then on: with ``--iota.target`` a current target is only the start's.
 The target is kept in every checkpoint (attribute ``iota_target``), so a restart goes on from it. With
@@ -38,15 +39,19 @@ The target is kept in every checkpoint (attribute ``iota_target``), so a restart
 mean of the transform's miss, the weak residual, is below :data:`mrx.relaxation.twist.AT_TARGET` of the target's largest
 value.
 
-A run stops at the first chunk boundary at which the field's squared normalised force residual is below
-``--budget.force-tol`` (1e-8) and every active outer loop has settled, or after ``--budget.steps``. The force residual
-does not see the targets, so each outer loop has its own measure, taken by the rebuild at that boundary: the iota loop's
-weak residual ``max_j |r_j|`` at most ``--iota.tol`` (1e-6), the shell rows' relative residual below
-``--pressure.tol`` (1e-4, :func:`mrx.relaxation.shells.shell_residual`) and the current's error against its target
-below ``--current.tol`` (1e-4, :func:`mrx.relaxation.twist.current_error`). The targets must be on in full (the last of
-``--budget.stages``), and neither a move of the mesh nor a seed may happen at that boundary or still be pending. The
-numbers of every such test are recorded under ``stopping``, the stop reason under ``summary``. With ``--budget.force-tol
-0`` the run takes all of ``--budget.steps``.
+A run stops at the first chunk boundary at which the merit of the field is below ``--tol`` (1e-5), or
+after ``--budget.steps``. The merit is the norm of the Newton system's right-hand side in its preconditioner relative to
+the field energy, ``m^2 = r^T D^-1 r / E`` (:mod:`mrx.relaxation.merit`), taken after the rebuild at that boundary with
+the targets of the next chunk: the force's row, the shells' rows of the pressure and the slips' rows of the current,
+whose target the iota loop has just set. With ``--iota.target`` the loop's step must be small too: the change of the
+equilibrium that its step of the current target would make, from one solve of the Newton system for that step, in the
+merit's norm, ``m_out`` (:func:`mrx.relaxation.twist.outer_step_merit`), below ``--outer-tol`` (unset, ``--tol``). It
+is recorded with every iota rebuild next to ``r_max``. The targets must be on in full (the last of ``--budget.stages``), and neither a move of the mesh nor
+a seed may happen at that boundary or still be pending. Every step logs the merit and its blocks' parts of ``m^2`` in
+the trace (``merit``, ``merit_F``, ``merit_S``, ``merit_Y``), every boundary's test is recorded under ``stopping``, the
+stop reason under ``summary``. The squared force residual stays in the trace as a diagnostic. With ``--tol 0`` the run
+takes all of ``--budget.steps``. A run to a ``--tol`` below 1e-5 stops as stalled once below 1e-5 its merit no longer
+falls (``--stall``).
 
 The JAX compilation cache keeps the compiled programs on disk (:func:`mrx.paths.compile_cache`), so a second run of the
 same discretisation compiles little. ``--output.no-compile-cache`` or an empty ``MRX_COMPILE_CACHE`` turns it off.
@@ -76,11 +81,22 @@ Output (in ``--output.out``):
                                  (the target's moments and before every chunk and at the end the current's), ``mesh``
                                  (the moves of the start, every move of the axis and every check without a move, the
                                  chunks' MINRES counts and the builds of the preconditioners), ``stopping`` (the
-                                 tests of the stopping rule), the per-step ``trace``, the per-chunk ``qoi``, the
+                                 merit and its blocks at every chunk boundary), the per-step ``trace``, the per-chunk
+                                 ``qoi``, the
                                  per-chunk ``timing`` (the step range, the seconds of its compiled steps and the
                                  seconds outside them before it, :class:`mrx.relaxation.loop.RelaxResult`) and the
-                                 ``summary``, whose ``stop`` is ``converged`` or ``steps``. The file is rewritten
+                                 ``summary``, whose ``stop`` is ``converged``, ``stalled`` or ``steps``. The file is rewritten
                                  after every chunk.
+                                 ``timings`` holds the wall times of the run's phases, each ``{"seconds": s,
+                                 "compile": c}`` with ``c`` the part JAX spent compiling (:mod:`mrx.timings`):
+                                 ``started`` (the epoch time at the start, the clock of a job's ``run.ts``),
+                                 ``setup`` (``imports``, ``sequence`` with the nullspaces, ``initial_field``,
+                                 ``label``), ``chunks`` (per chunk its steps, the seconds and compile seconds of
+                                 its compiled steps and the steps' signed MINRES counts, no step has a time of its
+                                 own), ``rebuilds`` (per chunk boundary ``mesh``, ``preconditioners``, ``label``,
+                                 ``pressure``, ``shells``, ``iota`` with the loop's ``columns``, ``direction`` and
+                                 ``m_out`` solves, and ``total``), ``checkpoints`` (per write), ``loop`` (the
+                                 seconds of the compiled steps), ``total`` and ``compile`` since the start.
     checkpoints/state_<step>.h5  The descent state at the start and after every chunk
                                  (:func:`mrx.relaxation.loop.write_checkpoint`). ``best.h5`` holds the field with
                                  the lowest residual, since the last move of the mesh. With ``--mesh.align`` every
@@ -104,6 +120,7 @@ def main(cfg, fit=None):
     target in place of the profile of ``--pressure.target``: called before every chunk with the field ``B`` and its
     label temperature ``T``, it returns the profile ``p*(s)`` (mu0 p in T^2) and a dict for the record
     (``scripts/pressure_fit.py``)."""
+    started = time.time()
     import equinox as eqx
     import jax.numpy as jnp
     import numpy as np
@@ -118,12 +135,13 @@ def main(cfg, fit=None):
     from mrx.relaxation.mesh_motion import install_checkpoint_map, write_map
     from mrx.relaxation.physics import compute_force, pressure_values, resistive_step
     from mrx.relaxation.shells import (ERROR_BINS, build_shells, label, load_target, pressure_error, profile_cells,
-                                      shell_residual, target_beta)
+                                      target_beta)
     from mrx.relaxation.seeding import energy_seed
     from mrx.relaxation.twist import (AT_TARGET, build_slips, current_error, current_on_label, current_start,
                                       iota_newton, iota_residual, load_current_target, load_iota_target,
                                       project_iota_target, spline_centres)
-    from mrx.flux_label import ANISOTROPY, LABEL_MARGIN, label_condition, radius_flux
+    from mrx.flux_label import ANISOTROPY, label_check, radius_flux
+    from mrx.timings import compile_seconds, since, timed
 
     g, d, n, b, dr = cfg.geometry, cfg.descent, cfg.newton, cfg.budget, cfg.drive
     cache = compile_cache() if cfg.output.compile_cache else None
@@ -134,13 +152,16 @@ def main(cfg, fit=None):
     os.makedirs(ckpt_dir, exist_ok=True)
     # The record holds the flat configuration plus the facts of the run.
     params = dict(cfg.params, out=out, geometry_path=os.path.abspath(data_file(g.path)))
-    results = {"params": params}
+    # the wall times of the run's phases (the module docstring)
+    timings = dict(started=started, setup=dict(imports=since(started)), chunks=[], rebuilds=[], checkpoints=[])
+    results = {"params": params, "timings": timings}
 
     # --- geometry and operators ------------------------------------------
     t0 = time.perf_counter()
-    seq = g.build()
+    with timed(timings["setup"], "sequence"):
+        seq = g.build()
+        compute_nullspaces(seq)
     params.update(ic=seq.equilibrium["kind"], resolution=list(seq.ns), knots=g.knots, nfp=seq.nfp)
-    compute_nullspaces(seq)
     print(f"[setup] {g.path} resolution {seq.ns} degree {g.spline_degree} tol={seq.tol:.1e}  "
           f"n2_dbc={seq.odd.n(2)}  operators+nullspaces {time.perf_counter() - t0:.1f}s", flush=True)
     # the checkpoints hold the map once it can have moved
@@ -162,22 +183,15 @@ def main(cfg, fit=None):
     cells = profile_cells(seq) if pr.cells is None else pr.cells
     params["profile_cells"] = cells
 
-    def label_check(sq, B, ic, key="label_condition"):
+    def check_label(sq, B, ic, key="label_condition"):
         """``ic`` with the numbers of the flux label's condition on the field ``B`` under ``key``
-        (:func:`mrx.flux_label.label_condition`) when the run needs the label, which stops a run below it."""
+        (:func:`mrx.flux_label.label_check`) when the run needs the label, which stops a run below it."""
         if not (pr or cu or cfg.iota or cfg.seed):
             return ic
-        iota_m, a_m, R_m = label_condition(sq, sq.odd.evaluate_at_quadrature(B, 2))
-        margin = (iota_m * a_m / R_m) ** 2 / pr.anisotropy
-        ic[key] = dict(iota=iota_m, a=a_m, R=R_m, margin=margin)
-        what = f"(iota a / R)^2 = ({iota_m:.3e} x {a_m:.3g} / {R_m:.3g})^2 = {margin:.3g} kperp (kperp {pr.anisotropy:g})"
-        print(f"[label] {key}: {what}", flush=True)
-        if margin < LABEL_MARGIN:
-            msg = (f"the start field's transform is too small for the flux label: {what}, below {LABEL_MARGIN:g} "
-                   "kperp. Start from a VMEC/VMEX wout, or add the target current (--current.start)")
-            if pr.label_check:
-                raise ValueError(msg)
-            print(f"[label] WARNING {msg}", flush=True)
+        ic[key] = rec = label_check(sq, sq.odd.evaluate_at_quadrature(B, 2), pr.anisotropy, pr.label_check,
+                                    "Start from a VMEC/VMEX wout, or add the target current (--current.start)")
+        print(f"[label] {key}: (iota a / R)^2 = ({rec['iota']:.3e} x {rec['a']:.3g} / {rec['R']:.3g})^2 = "
+              f"{rec['margin']:.3g} kperp (kperp {pr.anisotropy:g})", flush=True)
         return ic
 
     def start_field(sq):
@@ -185,7 +199,7 @@ def main(cfg, fit=None):
         with the target current along it with --current.start (the record of that in ``ic["start"]``)."""
         B_file, ic = initial_field(sq)
         if not cu.start:
-            return B_file, label_check(sq, B_file, ic), B_file
+            return B_file, check_label(sq, B_file, ic), B_file
         t1 = time.perf_counter()
         mu = load_current_target(sq, cu.target, B_file, cu.scale, anisotropy=pr.anisotropy, label_tol=pr.label_tol,
                                  cells=cells)
@@ -193,7 +207,7 @@ def main(cfg, fit=None):
             s_q, info = radius_flux(sq, sq.odd.evaluate_at_quadrature(B_file, 2)), 0
         else:
             # the label of the file's field: it needs the condition too
-            label_check(sq, B_file, ic, "label_condition_file")
+            check_label(sq, B_file, ic, "label_condition_file")
             s_q, _, info = label(sq, B_file, pr.anisotropy, tol=pr.label_tol)
         B_J, hodge_it = current_start(sq, B_file, s_q, mu)
         rel = float(sq.odd.l2_norm(B_J, 2) / sq.odd.l2_norm(B_file, 2))
@@ -201,7 +215,7 @@ def main(cfg, fit=None):
                            seconds=time.perf_counter() - t1)
         print(f"[current] start: J = sigma(s) B on the {cu.start} label (CG {int(info)}), Hodge solve "
               f"{int(hodge_it)}, ||B_J|| / ||B|| {rel:.4e}, {time.perf_counter() - t1:.1f}s", flush=True)
-        return B_file + B_J, label_check(sq, B_file + B_J, ic), B_file
+        return B_file + B_J, check_label(sq, B_file + B_J, ic), B_file
 
     # --- the start field: the initial condition or a restart, then the seed ---
     h_r_sq = radial_cell_sq(seq)
@@ -213,6 +227,8 @@ def main(cfg, fit=None):
     # residual at this chunk boundary
     schedule = dict(hold=False, resid=None)
     iota_target = None              # the iota loop's current target, set at its first chunk
+    iota_columns = None             # the iota loop's columns, solved at its first step and held
+    t_ic = time.time()
     if cfg.output.restart:
         state, it0 = read_checkpoint(cfg.output.restart, ts)
         print(f"[restart] {cfg.output.restart}: descent state at step {it0}", flush=True)
@@ -245,10 +261,12 @@ def main(cfg, fit=None):
               + ", ".join(f"{k} {v:.4g}" if isinstance(v, float) else f"{k} {v}"
                           for k, v in ic.items() if not isinstance(v, dict)), flush=True)
         state, it0 = initial_state(B0, ts), 0
+    timings["setup"]["initial_field"] = since(t_ic)
     T_label = None                     # the flux label's temperature, solved once for the seed and the targets
     if cfg.iota or cfg.seed:
         t1 = time.perf_counter()
-        _, T_label, info = label(seq, state.B_n, ANISOTROPY)
+        with timed(timings["setup"], "label"):
+            _, T_label, info = label(seq, state.B_n, ANISOTROPY)
         print(f"[label] flux label of the start field: CG {int(info)}, {time.perf_counter() - t1:.1f}s", flush=True)
     if cfg.seed and not cfg.iota:
         B_seeded, rows = energy_seed(seq, state.B_n, iotas=cfg.seed.iotas, amplitudes=cfg.seed.amplitudes,
@@ -258,16 +276,18 @@ def main(cfg, fit=None):
 
     def checkpoint(name, state, step):
         """Write the checkpoint ``name`` of ``state`` at ``step``, with the map when it can have moved."""
+        t_ck = time.time()
         path = os.path.join(ckpt_dir, name)
         write_checkpoint(path, state, step, seq)
         if carry_map:
-            write_map(path, seq.map)
+            write_map(path, seq)
         if cfg.mesh or iota_target is not None:
             with h5py.File(path, "a") as fh:
                 if cfg.mesh:
                     fh.attrs.update(mesh_hold=int(schedule["hold"]))
                 if iota_target is not None:
                     fh.attrs["iota_target"] = iota_target
+        timings["checkpoints"].append(dict(since(t_ck), name=name))
     checkpoint(f"state_{it0:06d}.h5", state, it0)
     if cu.start and not cfg.output.restart:
         checkpoint("vacuum.h5", initial_state(B_file, ts, step=it0), it0)
@@ -353,10 +373,13 @@ def main(cfg, fit=None):
 
         def record_iota(it, rec, info):
             results["iota"]["rebuilds"].append(dict(step=it, label_it=info, **rec))
-            print(f"[iota] step {it}: weak residual max {rec['r_max']:.3e} rms {rec['r_rms']:.3e}, of the equilibrium "
+            cols = (f"{min(rec['minres'][1:])} .. {max(rec['minres'][1:])}" if rec["columns"] == "solved" else
+                    "held")
+            print(f"[iota] step {it}: weak residual max {rec['r_max']:.3e} rms {rec['r_rms']:.3e}, outer step m_out "
+                  f"{rec['m_out']:.3e} (MINRES {rec['m_out_minres']}), of the equilibrium "
                   f"{np.abs(rec['r_eq']).max():.3e}, target near the wall "
-                  f"{rec['lam'][-1]:+.4e} T m (mu {rec['mu'][-1]:+.4e}), MINRES {rec['minres'][0]} / "
-                  f"{min(rec['minres'][1:])} .. {max(rec['minres'][1:])}, label CG {info}", flush=True)
+                  f"{rec['lam'][-1]:+.4e} T m (mu {rec['mu'][-1]:+.4e}), MINRES {rec['minres'][0]} / columns "
+                  f"{cols}, label CG {info} [{sum(v['seconds'] for v in rec['timings'].values()):.0f} s]", flush=True)
         iota_max = float(np.abs(np.asarray(iota_star(np.linspace(0.05, 0.95, 19)))).max())
 
         def seed_converged(state, it, s_q):
@@ -448,7 +471,7 @@ def main(cfg, fit=None):
         n.penalty, n.tol, n.maxiter, n.mass_solve_tol)
     print(f"\n=== {newton if d.newton else 'gradient descent'}"
           f"  smoothing@{ts.velocity_smoothing_scale:.3e}  steps<={b.steps} chunk={b.chunk} "
-          f"force-tol={kwargs['force_tol']:.1e}"
+          f"tol={kwargs['tol']:.1e} stall={kwargs['stall']}"
           + (f"  drive: resistivity={dr.resistivity:g} h_r^2" if dr else "") + " ===", flush=True)
 
     # --- the run, in one call: before every chunk the mesh moves when a move is due and the label, the shells and
@@ -464,26 +487,34 @@ def main(cfg, fit=None):
 
     def rebuild(state, it):
         """The state and the stepper of the chunk from step ``it``."""
-        nonlocal ts, seed_pending, iota_target
+        nonlocal ts, seed_pending, iota_target, iota_columns
+        t_rb, rb = time.time(), dict(step=it)       # the rebuild's timings
+        timings["rebuilds"].append(rb)
         updated = False
         resid = float(initial_state(state.B_n, ts).best.resid) if mm else None
         at_start = it == 0 and "start" in results.get("mesh", {})    # the vacuum of a fresh start, held
         if mm and cfg.iota and not at_start and resid < mm.bar:
             # at an equilibrium the loop reads the field before the mesh moves: the move would kick it off
-            s_q, info = label_of(state)
+            with timed(rb, "label_before_move"):
+                s_q, info = label_of(state)
             if iota_target is None:     # the loop starts from the current the field carries
                 iota_target = np.asarray(current_on_label(seq, state.B_n, T_label, cells), dtype=np.float64)
-            _, iota_target, rec = iota_newton(seq, state.B_n, T_label, s_q, iota_star, ts, iota_target,
-                                              shift(cont["t"]))
+            _, iota_target, rec, iota_columns = iota_newton(seq, state.B_n, T_label, s_q, iota_star, ts, iota_target,
+                                                            shift(cont["t"]), iota_columns)
+            rb["iota_before_move"] = rec["timings"]
             record_iota(it, rec, info)
             schedule["hold"], updated = False, True
         if mm:
-            state = align_axis(state, it, resid)
-            precondition(it)
+            with timed(rb, "mesh"):
+                state = align_axis(state, it, resid)
+            with timed(rb, "preconditioners"):
+                precondition(it)
         if not targets:
+            rb["total"] = since(t_rb)
             return state, ts
         t_rebuild = time.perf_counter()
-        s_q, info = label_of(state)
+        with timed(rb, "label"):
+            s_q, info = label_of(state)
         if cfg.iota and seed_pending:
             state, seeded = seed_converged(state, it, s_q)
             if seeded:
@@ -502,7 +533,8 @@ def main(cfg, fit=None):
                 # a start with the target's current has the current part at t = 1 from the start
                 cont["mu0"] = (np.asarray(mu_star, dtype=np.float64) if cu.start else
                                np.asarray(current_on_label(seq, state.B_n, T_label, cells), dtype=np.float64))
-        p_full = measure(state, it, s_q, info) if pr else None
+        with timed(rb, "pressure"):
+            p_full = measure(state, it, s_q, info) if pr else None
         if first:
             cont["N"] = b.stages
             results["stages"] = cont["N"]
@@ -515,7 +547,8 @@ def main(cfg, fit=None):
             ts_, todo = ts, dict(iota_target=iota_target)
             if pr:
                 p_q = p_full if tt >= 1.0 else (1.0 - tt) * jnp.asarray(cont["p0"]) + tt * p_full
-                shells, shell_it = build_shells(seq, state.B_n, s_q, p_q, n.penalty, n.mass_solve_tol, cells)
+                with timed(rb, "shells"):
+                    shells, shell_it = build_shells(seq, state.B_n, s_q, p_q, n.penalty, n.mass_solve_tol, cells)
                 todo["shell_it"] = np.asarray(shell_it).tolist()
                 ts_ = ts_.with_shells(shells)
             if cu_slips:
@@ -528,8 +561,8 @@ def main(cfg, fit=None):
                     # updated before the move, or held since the last move or the start until the field is below the bar
                     slips = build_slips(seq, state.B_n, T_label, jnp.asarray(iota_target, dtype=T_label.dtype))[0]
                 else:
-                    slips, todo["iota_target"], todo["iota_rec"] = iota_newton(seq, state.B_n, T_label, s_q, iota_star,
-                                                                              ts_, iota_target, shift(tt))
+                    slips, todo["iota_target"], todo["iota_rec"], todo["iota_columns"] = iota_newton(
+                        seq, state.B_n, T_label, s_q, iota_star, ts_, iota_target, shift(tt), iota_columns)
                 ts_ = ts_.with_slips(slips)
             return ts_, todo
 
@@ -544,15 +577,16 @@ def main(cfg, fit=None):
             ts_try, todo = build(1.0)
         ts = ts_try
         if pr:
-            rows = shell_residual(seq, state.B_n, ts.shells)
-            results["pressure"]["rebuilds"][-1].update(shell_it=todo["shell_it"], rows=rows)
+            results["pressure"]["rebuilds"][-1]["shell_it"] = todo["shell_it"]
             print(f"[pressure] step {it}: shell gradients, Poisson CG {min(todo['shell_it'])} .. "
-                  f"{max(todo['shell_it'])}, shell rows |r| / |g_p| {rows:.3e}", flush=True)
+                  f"{max(todo['shell_it'])}", flush=True)
         if cu_slips:
             record_current(it, todo["mu"], info)
         if cfg.iota:
             iota_target = todo["iota_target"]
             if "iota_rec" in todo:
+                iota_columns = todo["iota_columns"]
+                rb["iota"] = todo["iota_rec"]["timings"]
                 record_iota(it, todo["iota_rec"], info)
             elif not updated:
                 results["iota"].setdefault("held", []).append(it)
@@ -560,35 +594,24 @@ def main(cfg, fit=None):
                       f"{schedule['resid']:.3e}", flush=True)
         # the cost of the rebuild of the label, the shells and the slips, outside the steps
         results.setdefault("rebuild_wall", []).append(time.perf_counter() - t_rebuild)
+        rb["total"] = since(t_rb)
         return state, ts
 
     def settled(it):
-        """Whether the outer loops have settled at the chunk boundary ``it``, asked after its rebuild: the targets are
-        on in full, no move of the mesh and no seed happened at ``it`` or is pending, and the residuals the rebuild
-        measured at ``it`` are within --iota.tol, --pressure.tol and --current.tol. A held iota loop measured nothing,
-        so it has not settled. The test goes into the record under ``stopping``."""
-        rec = dict(step=it, t=cont["t"])
-        ok = cont["t"] >= 1.0 and not seed_pending
-        if mm and results["mesh"]["moves"] and results["mesh"]["moves"][-1]["step"] == it:
-            rec["moved"], ok = True, False
+        """Whether the run may stop at the chunk boundary ``it`` on its merit, asked after the rebuild: the targets are
+        on in full, no move of the mesh and no seed happened at ``it`` or is pending, and with --iota.target the loop's
+        step at ``it`` is small, its m_out below --outer-tol (a held loop took no step and has none)."""
+        moved = bool(mm and results["mesh"]["moves"] and results["mesh"]["moves"][-1]["step"] == it)
+        seeded = bool(cfg.iota and results["iota"].get("seed_step") == it)
+        m_out = None
         if cfg.iota:
-            if results["iota"].get("seed_step") == it:
-                rec["seeded"], ok = True, False
             last = results["iota"]["rebuilds"][-1] if results["iota"]["rebuilds"] else None
-            rec["iota_r_max"] = last["r_max"] if last is not None and last["step"] == it else None
-            ok = ok and rec["iota_r_max"] is not None and rec["iota_r_max"] <= cfg.iota.tol
-        if pr:
-            rec["pressure_rows"] = results["pressure"]["rebuilds"][-1]["rows"]
-            ok = ok and rec["pressure_rows"] < pr.tol
-        if cu_slips:
-            rec["current_error"] = results["current"]["rebuilds"][-1]["error"]
-            ok = ok and rec["current_error"] < cu.tol
-        rec["settled"] = ok
-        results.setdefault("stopping", []).append(rec)
-        print(f"[stop] step {it}: force residual below {b.force_tol:.1e}, outer loops "
-              + ("settled" if ok else "not settled") + ": "
-              + ", ".join(f"{k} {v:.3e}" if isinstance(v, float) else f"{k} {v}" for k, v in rec.items()
-                          if k not in ("step", "settled")), flush=True)
+            m_out = last["m_out"] if last is not None and last["step"] == it else None
+        outer = not cfg.iota or (m_out is not None and m_out < (b.outer_tol if b.outer_tol is not None else b.tol))
+        ok = cont["t"] >= 1.0 and not seed_pending and not moved and not seeded and outer
+        if not ok:
+            print(f"[stop] step {it}: the merit is below --tol, no stop (stage t {cont['t']:.3g}, seed pending "
+                  f"{seed_pending}, moved {moved}, seeded {seeded}, iota loop's m_out {m_out})", flush=True)
         return ok
 
     def save(res):
@@ -600,8 +623,13 @@ def main(cfg, fit=None):
             nit = np.abs(np.asarray(trace["newton_it"][-res.chunk:]))
             built.update(last=float(nit.mean()), cap=bool(nit.max() >= n.maxiter))
         last = {k: v[-1] for k, v in qoi.items() if k not in ("it", "wall")}
+        nit = np.asarray(trace["newton_it"]) if "newton_it" in trace else None
+        timings.update(chunks=[dict(steps=c["steps"], seconds=c["wall"], compile=c["compile"],
+                                    minres=None if nit is None else
+                                    nit[c["steps"][0] - it0 - 1:c["steps"][1] - it0].tolist()) for c in res.timing],
+                       loop=res.wall, total=since(started))
         results.update(
-            trace=trace, qoi=qoi, timing=res.timing,
+            trace=trace, qoi=qoi, timing=res.timing, stopping=res.checks,
             summary=dict(steps=res.steps, stop=res.stop, wall=res.wall,
                          E0=qoi["E"][0], E_removed=qoi["E"][0] - qoi["E"][-1], F_final=trace["F"][-1],
                          resid_final=trace["resid"][-1],
@@ -619,6 +647,7 @@ def main(cfg, fit=None):
                 settled=settled if targets or mm else None, **kwargs)
     state, it = res.state, it0 + res.steps
     # a run that stopped at a rebuild handed that boundary to save while still running
+    results.update(stopping=res.checks)
     results["summary"]["stop"] = res.stop
     if targets:
         # the end state against the targets, and what the steps removed of the energy less the targets' work
@@ -637,9 +666,10 @@ def main(cfg, fit=None):
             results["iota"]["end"] = dict(step=it, label_it=info, r=r.tolist(), r_max=float(np.abs(r).max()))
             print(f"[iota] step {it}: weak residual max {np.abs(r).max():.3e} at the end", flush=True)
             results["summary"].update(iota_r_max=float(np.abs(r).max()))
-    write()
     checkpoint("best.h5", initial_state(res.state.best.B, ts, step=int(res.state.best.step)),
                int(res.state.best.step))
+    timings.update(total=since(started), compile=compile_seconds(started, time.time()))
+    write()
     print(f"wrote {out}/relax.json and {ckpt_dir}/ (best.h5: step {int(res.state.best.step)}, "
           f"residual {float(res.state.best.resid):.3e})", flush=True)
     return out

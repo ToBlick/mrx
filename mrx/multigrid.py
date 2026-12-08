@@ -91,9 +91,9 @@ def coarse_sequence(seq):
     counts = None
     if seq.theta_counts is not None:
         T_r = knots[0] if knots[0] is not None else SplineBasis(ns[0], p, "clamped").T
-        counts = graded_theta_counts(np.asarray(T_r), p, ns[1])
+        counts = graded_theta_counts(np.asarray(T_r), p, ns[1], seq.axis_order)
     coarse = DeRhamSequence(ns, p, nfp=seq.nfp, symmetry=seq.symmetry, knots=knots, theta_counts=counts,
-                            tol=seq.tol, maxiter=seq.maxiter, quad_points=seq.quad_points)
+                            axis_order=seq.axis_order, tol=seq.tol, maxiter=seq.maxiter, quad_points=seq.quad_points)
     coarse.set_geometry_from_map(seq.map)
     return coarse
 
@@ -154,7 +154,7 @@ def _stiffness_diagonal(seq):
     weight = (seq.quad.w / seq.jacobian_j).reshape(seq.quad.shape)
     d = np.zeros(seq.n(2))
     tables = {}
-    for c, a, m, derivative, first, nz in ring_layout(form, True, seq.theta_counts):
+    for c, a, m, derivative, first, nz in ring_layout(form, True, seq.theta_counts, seq.axis_order):
         if (c, m) not in tables:
             # the primal factor's derivative B'_l = D_{l-1} - D_l from the derivative splines
             tabs = [jnp.asarray(diff_1d(int(seq.basis_0.shape[0][b]), seq.basis_0.types[b]).T.toarray()) @ deriv[b]

@@ -366,7 +366,8 @@ def polar_projection(seq):
     """The projection of the tensor coefficients ``(n_r, n_theta, n_zeta)`` of a scalar spline of ``seq.basis_0`` onto
     the polar 0-forms of ``seq`` that may be nonzero on the wall, the space of the map's coordinates, as a function
     of a float64 array. It is ``E^T (E E^T)^-1 E`` with ``E`` the extraction of those 0-forms: the coefficients of
-    the radial rings at the axis become those of a function that is smooth (C1) there, all others stay."""
+    the radial rings at the axis become those of a function that is smooth (C^K, ``K = seq.axis_order``) there, all
+    others stay."""
     free = seq.free                   # the map's coefficients are not zero on the wall
     # The projection v = (E E^T)^-1 E c (DeRhamSequence.conforming) and E^T v run on the host in float64 and are
     # rounded once, so every build has the same map bit for bit, in both precisions. On a GPU the sparse applies are
@@ -389,7 +390,7 @@ def build_map(st, seq, nfp=None, stellarator_symmetric=False):
 
     The map is ``Phi = R_z(phi) (a + X1 N + X2 B)`` with ``phi = 2 pi zeta / nfp`` (``X3 = 0``), so logical ``zeta``
     covers one field period. ``nfp`` is the file's unless given. ``X1`` and ``X2`` are the L2 projections of the file's
-    Fourier series onto the 0-form spline space, which is smooth (C1) at the axis. A G-frame is projected in L2 onto
+    Fourier series onto the 0-form spline space, which is smooth (C^K, the axis order of ``seq``) at the axis. A G-frame is projected in L2 onto
     the frame's splines (:func:`map_frame`). With ``stellarator_symmetric`` ``X1`` and ``X2`` are further projected onto ``X1`` even and ``X2`` odd
     under ``(theta, zeta) -> (-theta, -zeta)``. This needs uniform angular knots and a stellarator-symmetric state,
     whose frame has that parity already.

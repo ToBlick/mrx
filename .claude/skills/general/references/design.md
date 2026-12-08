@@ -113,8 +113,8 @@ listed there is reopened only with new measurements.
   at round-off (`concepts/relaxation.md` "Resistive step and drive").
 - **Island seeds** at every resonance in the iota range, profiles from the energy criterion `a* = -G^-1 g`
   (`mrx/relaxation/seeding.py`). A seeded island needs about 3 radial cells (`docs/research/relaxation.md` 5).
-- **Stopping**: the field's `resid` below `--budget.force-tol` (1e-8) with every outer loop settled (`--iota.tol`
-  1e-6, `--pressure.tol` and `--current.tol` 1e-4), or the step budget. The field of lowest
+- **Stopping**: the merit `m^2 = r^T D^-1 r / E` of the Newton system's right-hand side below `--tol` (1e-5),
+  or the step budget. The field of lowest
   residual is kept as `best.h5` (`relaxation.md` "Stopping").
 
 ## Diagnostics

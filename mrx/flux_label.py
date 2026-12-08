@@ -38,6 +38,7 @@ The field enters only through its values at the quadrature points. On a stellara
 even and lives on ``seq.even``. All functions trace, so they can run inside a compiled relaxation step.
 """
 import functools
+import warnings
 
 import jax
 import jax.numpy as jnp
@@ -280,3 +281,21 @@ def label_condition(seq, B_jk):
     R = jnp.sum(w_z * jnp.hypot(pole[:, 0], pole[:, 1])) / jnp.sum(w_z)
     V = seq.nfp * jnp.sum(seq.quad.w * seq.jacobian_j) / jnp.sum(w_z)
     return float(iota), float(jnp.sqrt(V / (2.0 * jnp.pi ** 2 * R))), float(R)
+
+
+def label_check(seq, B_jk, anisotropy=ANISOTROPY, strict=True, hint=None):
+    """The condition of the flux label (:func:`label_condition`) of a run's start field with the reference components
+    ``B_jk`` at the quadrature points, checked: ``dict(iota, a, R, margin)`` with ``margin = (iota a / R)^2 / kperp``.
+    Below :data:`LABEL_MARGIN` the field's transform is too small for the label, and the check raises ``ValueError``,
+    or warns if not ``strict``, with the remedy ``hint`` at the end of the message. ``scripts/relax.py`` checks the
+    field of the geometry file after the start move, with the pole on that field's magnetic axis."""
+    iota, a, R = label_condition(seq, B_jk)
+    margin = (iota * a / R) ** 2 / anisotropy
+    if margin < LABEL_MARGIN:
+        msg = (f"the transform is too small for the flux label: (iota a / R)^2 = ({iota:.3e} x {a:.3g} / {R:.3g})^2 = "
+               f"{margin:.3g} kperp, below {LABEL_MARGIN:g} kperp (kperp {anisotropy:g})")
+        msg += f". {hint}" if hint else ""
+        if strict:
+            raise ValueError(msg)
+        warnings.warn(msg, stacklevel=2)
+    return dict(iota=iota, a=a, R=R, margin=margin)

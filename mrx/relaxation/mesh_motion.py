@@ -585,9 +585,10 @@ def _cut(position, plane_map, x):
 
 
 def _map_space(seq):
-    """The sequence of the map of ``seq``: ``seq`` itself, or on a graded space the same mesh with every ring's theta
-    count, on which :func:`mrx.geometry.build_sequence` builds the map."""
-    if seq.theta_counts is None:
+    """The sequence of the map of ``seq``: ``seq`` itself, or on a graded space or under a map of another axis order
+    (read from a checkpoint) the same mesh with every ring's theta count and the map's axis order, on which
+    :func:`mrx.geometry.build_sequence` builds the map."""
+    if seq.theta_counts is None and seq.map_axis_order == seq.axis_order:
         return seq
     from mrx.derham_sequence import DeRhamSequence
 
@@ -596,7 +597,8 @@ def _map_space(seq):
         bp = np.unique(np.asarray(b.T, dtype=np.float64).clip(0.0, 1.0))
         return None if b.type == "periodic" and np.allclose(np.diff(bp), bp[1] - bp[0]) else b.T
     return DeRhamSequence(seq.ns, seq.p, nfp=seq.nfp, symmetry=seq.symmetry,
-                          knots=[knots(b) for b in seq.basis_0.Lambda], quad_points=seq.quad_points)
+                          knots=[knots(b) for b in seq.basis_0.Lambda], axis_order=seq.map_axis_order,
+                          quad_points=seq.quad_points)
 
 
 def axis_normal_map(seq, position):
@@ -666,12 +668,14 @@ def axis_normal_map(seq, position):
     return Phi, shift, info
 
 
-def write_map(path, Phi):
-    """Add the map ``Phi``, the coefficients of ``X1``, ``X2``, ``X3`` and its frame, to the checkpoint ``path``, so a
-    run on a moved or re-sectioned mesh restarts and is traced on it (:func:`install_checkpoint_map`)."""
+def write_map(path, seq):
+    """Add the map installed on ``seq``, the coefficients of ``X1``, ``X2``, ``X3``, its frame and its axis order, to
+    the checkpoint ``path``, so a run on a moved or re-sectioned mesh restarts and is traced on it
+    (:func:`install_checkpoint_map`)."""
     with h5py.File(path, "a") as fh:
         for name in MAP_ARRAYS:
-            fh.create_dataset(f"map_{name}", data=np.asarray(getattr(Phi, name)))
+            fh.create_dataset(f"map_{name}", data=np.asarray(getattr(seq.map, name)))
+        fh.attrs["map_axis_order"] = int(seq.map_axis_order)
 
 
 #: The arrays of a map that a checkpoint holds (:func:`write_map`).
@@ -689,10 +693,13 @@ def checkpoint_map(path):
 
 def install_checkpoint_map(seq, path):
     """Install the map of the checkpoint ``path`` (:func:`checkpoint_map`) on ``seq`` and return ``True``, or return
-    ``False`` if it has none. The coefficients come with the frame they belong to."""
+    ``False`` if it has none. The coefficients come with the frame they belong to and with their axis order, which
+    the moves of the mesh keep (1 for a map written before the order was stored)."""
     arrays = checkpoint_map(path)
     if arrays is None:
         return False
+    with h5py.File(path, "r") as fh:
+        seq.map_axis_order = int(fh.attrs.get("map_axis_order", 1))
     Phi = seq.map.with_coordinates(*(jnp.asarray(arrays[k], dtype=seq.map.raw_X1.dtype)
                                      for k in ("raw_X1", "raw_X2", "raw_X3")))
     Phi = Phi.with_frame(jnp.asarray(arrays["frame"], dtype=seq.map.frame.dtype))

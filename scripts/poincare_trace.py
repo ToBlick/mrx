@@ -102,7 +102,8 @@ def main(cli):
     source = f"{os.path.basename(cli.geometry)} {attrs['ns']} p={attrs['p']}"
     # a checkpoint without a map was written on the file's sections, one with a map gets it installed
     seq = build_sequence(cli.geometry, attrs["ns"], attrs["p"], knots=attrs["knots"],
-                         symmetry=attrs["symmetry"], graded=attrs["graded"], map_theta=attrs["map_theta"], zeta="phi")
+                         symmetry=attrs["symmetry"], graded=attrs["graded"], map_theta=attrs["map_theta"],
+                         axis_order=attrs["axis_order"], zeta="phi")
     maps = [checkpoint_map(path) for path in cli.checkpoints]
     if any((m is None) != (maps[0] is None) or (m is not None and not all(np.array_equal(m[k], maps[0][k]) for k in m))
            for m in maps):
