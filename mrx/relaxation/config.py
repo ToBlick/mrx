@@ -64,6 +64,8 @@ class Geometry:
     """The cell boundaries in zeta, increasing from 0 to 1, instead of a uniform grid."""
     graded: bool = False
     """The graded polar space: fewer theta cells on the rings near the axis (see mrx.geometry.build_sequence)."""
+    axis_order: Optional[int] = None
+    """The polynomial degree K of the polar axis functions of the fields and the map, at most the spline degree: the fields are C^K at the axis (see mrx.derham_sequence.DeRhamSequence). 1 is the classical C^1 polar space. Unset, the spline degree."""
     map_theta: Optional[int] = None
     """The theta cells of the map on every ring, n_theta / 2^l. Unset, n_theta (see mrx.geometry.build_sequence)."""
     precision: Literal["float64", "float32"] = "float64"
@@ -100,7 +102,7 @@ class Geometry:
         mrx.MAP_BATCH_SIZE_INNER = self.max_batch
         return build_sequence(self.path, self.resolution, self.spline_degree, self.solve_maxiter,
                               tol=self.solve_tol, knots=self.knots, symmetry=str(self.symmetry), graded=self.graded,
-                              map_theta=self.map_theta, zeta=self.zeta)
+                              map_theta=self.map_theta, zeta=self.zeta, axis_order=self.axis_order)
 
 
 @dataclass(frozen=True)

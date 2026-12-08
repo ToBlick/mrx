@@ -22,9 +22,13 @@ from test.conftest import LENGTH, axis_error, map_installed
 
 #: The displacement of the pole of the test map along X1, a fraction of the minor radius, about one first radial cell.
 SHIFT = 0.12
-#: The field after a transfer there and back against the start: 1.02e-6 measured (tokamak (12,16,6), float64, 2026-11-22), 7 substeps, the time
-#: error of SSP-RK3.
-ROUND_TRIP = 2e-6
+#: The field after a transfer there and back against the start: 9.02e-6 measured at the axis order K = p = 2 of the
+#: fixture, 1.02e-6 at K = 1 (tokamak (12,16,8), float64, 7 substeps, 2026-12-04). It is the time error of SSP-RK3: at
+#: both orders it falls 8x per halved substep (to 2.5e-9 and 2.3e-8 at 1/8 of the substep), so the two ways run the same
+#: flow and only the time steps differ. At K = 2 it sits in the radial cells next to the axis functions (cells 2 to 4
+#: hold 84 %, at K = 1 cells 0 to 2 hold 70 %), with the same share on 12, 18 and 24 radial cells (9.0e-6, 2.2e-6,
+#: 4.2e-6 against 1.0e-6, 0.9e-6, 1.2e-6). At p = 3 the orders 1, 2, 3 give 2.7e-6, 0.7e-6, 2.6e-6.
+ROUND_TRIP = 2e-5
 #: The axis-normal cut of the shearedE map: the largest tilt of the sections against the axis before (at least) and
 #: after (at most), in degrees, the largest move of a point off its surface ``r = const`` of the file's map (in ``r``,
 #: the first radial cell is 0.07) and the relative rms over random points of the file's field on the cut map against

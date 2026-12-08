@@ -19,7 +19,6 @@ theta spaces. The uniform space is the graded one with every count equal to ``n_
   grad and curl, the parity reductions). It acts by ``E @ x`` and ``E.T @ x``.
 - :func:`conforming_restriction` maps raw coefficients to the closest extracted DoF vector.
 - :func:`dirichlet_dofs` locates the DoFs of a Dirichlet space among those of the free space.
-- :func:`get_xi` returns the polar weights that define the axis functions.
 
 All of these depend only on the mesh and the spline degrees, not on the geometry. The sequence
 builds them once when it is created.
@@ -34,6 +33,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import scipy.sparse as sp
+from scipy.interpolate import BSpline
 
 import mrx.double_single as ds
 from mrx.precision import PAIRS, to_working
@@ -217,7 +217,6 @@ GRADED_ASPECT = np.pi / 2
 #: and the stiffness solves keep flat counts (2026-10-20).
 GRADED_EXPONENT = 1.0 / 3.0
 
-
 def prolongation(m, n, p, derivative):
     """The knot insertion ``R`` (shape ``(n, m)``) from the uniform periodic splines of degree ``p`` with ``m``
     cells to those with ``n = m 2^l`` cells: ``B^m_J = sum_j R[j, J] B^n_j``. With ``derivative`` it acts on the
@@ -237,15 +236,17 @@ def prolongation(m, n, p, derivative):
     return R
 
 
-def graded_theta_counts(T_r, p, nt):
+def graded_theta_counts(T_r, p, nt, order=None):
     """The theta count of every primal radial basis function of a graded space with ``nt`` theta cells at the wall.
 
     Ring ``i`` (``r_i`` its Greville point) has at least ``nt r_i^GRADED_EXPONENT`` theta cells
     (:data:`GRADED_EXPONENT`), or a theta width ``2 pi r_i / m`` of at most :data:`GRADED_ASPECT` times its smallest
     radial cell if that asks for more. ``m`` is the coarsest count (``nt / 2^l``, at least :data:`GRADED_THETA_MIN`)
-    times the smallest power of two that reaches this, at most ``nt``, and does not decrease outward. The three
-    innermost rings carry the polar axis functions and share the count of the third, so the axis functions are not
-    coarser than the ring next to them."""
+    times the smallest power of two that reaches this, at most ``nt``, and does not decrease outward. The rings
+    ``0 .. order`` carry the polar axis functions of axis order ``order`` (``None``: the spline degree ``p``, the
+    default of :class:`~mrx.derham_sequence.DeRhamSequence`). They share the count of the first bulk ring
+    ``order + 1``, so the axis functions are not coarser than the ring next to them."""
+    order = p if order is None else order
     T_r = np.asarray(T_r)
     m_min = nt
     while m_min % 2 == 0 and m_min // 2 >= GRADED_THETA_MIN:
@@ -258,11 +259,11 @@ def graded_theta_counts(T_r, p, nt):
         allowed = max(2 * np.pi * r_i / (GRADED_ASPECT * h_i), nt * r_i ** GRADED_EXPONENT)
         counts.append(min(nt, m_min * 2 ** int(np.ceil(np.log2(max(allowed / m_min, 1.0))))))
     counts = np.maximum.accumulate(np.asarray(counts))
-    counts[:3] = counts[2]
+    counts[:order + 2] = counts[order + 1]
     return tuple(int(m) for m in counts)
 
 
-def dirichlet_dofs(form, counts, e_free, e_dirichlet):
+def dirichlet_dofs(form, counts, e_free, e_dirichlet, order=1):
     """For each DoF of the Dirichlet space, the index of the DoF of the free space with the same basis
     function, as an integer NumPy array. The Dirichlet space is the free one without the wall
     functions, and both list the axis functions first in the same order. ``counts`` are the theta
@@ -271,8 +272,8 @@ def dirichlet_dofs(form, counts, e_free, e_dirichlet):
     rd, cd, vd = e_dirichlet.entries()
     n_d = e_dirichlet.forward_shape[0]
     index = np.arange(n_d)
-    free = {(c, a): first for c, a, _, _, first, _ in ring_layout(form, False, counts)}
-    for c, a, m, _, first, nz in ring_layout(form, True, counts):
+    free = {(c, a): first for c, a, _, _, first, _ in ring_layout(form, False, counts, order)}
+    for c, a, m, _, first, nz in ring_layout(form, True, counts, order):
         index[first:first + m * nz] = free[(c, a)] + np.arange(m * nz)
     pos = np.full(e_free.forward_shape[0], -1)
     pos[index] = np.arange(n_d)
@@ -288,38 +289,130 @@ def dirichlet_dofs(form, counts, e_free, e_dirichlet):
     return index
 
 
-#: For each form degree, the blocks of axis functions at the top of ``E``, in row order.
-#: ``("rings", c)`` combines radial rings 0 and 1 of component ``c`` into three axis functions
-#: per zeta layer. ``("pair", c_theta, c_r, sign)`` builds two axis functions per zeta layer
-#: from ring 1 of component ``c_theta`` and ring 0 of component ``c_r``.
+def _poly_count(k, order):
+    """The number of polynomial k-forms of degree at most ``order - k`` in the plane, the axis functions per zeta
+    layer of the 2-D core of form degree ``k``."""
+    d = order - k
+    return 0 if d < 0 else (d + 1) * (d + 2) // 2 * (2 if k == 1 else 1)
+
+
+#: For each form degree, the blocks of axis functions at the top of ``E``: the 2-D form degree of the block and
+#: the 3-D component and sign that take each 2-D component (``(c_r, c_theta)`` for a 2-D 1-form).
+_CORE_BLOCKS = {0: ((0, ((0, 1.0),)),),
+                1: ((1, ((0, 1.0), (1, 1.0))), (0, ((2, 1.0),))),
+                2: ((1, ((1, -1.0), (0, 1.0))), (2, ((2, 1.0),))),
+                3: ((2, ((0, 1.0),)),)}
+
+
+#: The axis blocks of axis order 1, in row order. ``("rings", c)`` combines radial rings 0 and 1 of component ``c``
+#: into three axis functions per zeta layer. ``("pair", c_theta, c_r, sign)`` builds two axis functions per zeta
+#: layer from ring 1 of component ``c_theta`` and ring 0 of component ``c_r``. They span the same spaces as the
+#: order-1 polynomial forms of :data:`_CORE_BLOCKS` in another basis.
 _SURGERY = {0: (("rings", 0),), 1: (("pair", 1, 0, 1.0), ("rings", 2)),
             2: (("pair", 0, 1, -1.0),), 3: ()}
 
 
-def _core_size(form):
-    """The number of polar axis rows of the k-form space ``form``."""
-    return sum((3 if block[0] == "rings" else 2) * form.shape[block[1]][2] for block in _SURGERY[form.k])
+def _core_size(form, order):
+    """The number of polar axis rows of the k-form space ``form`` with axis order ``order``."""
+    return sum(_poly_count(d, order) * form.shape[comps[0][0]][2] for d, comps in _CORE_BLOCKS[form.k])
 
 
 def _counts(form, counts):
     return np.full(form.nr, form.nt) if counts is None else np.asarray(counts)
 
 
-def ring_layout(form, dirichlet, counts=None):
+def _radial_coefficients(T_r, p, order):
+    """The coefficients on the radial splines ``N_0 .. N_order`` of the powers ``r^n``, ``n = 0 .. order``, as rows
+    of a ``(order + 1, order + 1)`` array. Up to ``n = p`` they are the exact ones, which vanish below ring ``n``. A
+    higher power is interpolated at the Greville points by the splines from ring ``p + 1`` on, so that the
+    first radial cell only sees the powers up to ``p``."""
+    T_r = np.asarray(T_r, dtype=np.float64)
+    n_r = T_r.size - p - 1
+    xg = np.array([T_r[i + 1:i + p + 1].mean() for i in range(n_r)])
+    B = BSpline.design_matrix(xg, T_r, p).toarray()
+    out = np.zeros((order + 1, order + 1))
+    for n in range(order + 1):
+        if n <= p:
+            c = np.linalg.solve(B, xg ** n)
+        else:
+            c = np.zeros(n_r)
+            c[p + 1:] = np.linalg.solve(B[p + 1:, p + 1:], xg[p + 1:] ** n)
+        out[n] = c[:order + 1]
+    return out
+
+
+def _core_vectors(T_r, p, order, m):
+    """The 2-D axis functions of a polar space with axis order ``order``, sampled on ``m`` theta cells.
+
+    The 0-forms are the polynomials of degree at most ``order`` in ``x = r cos theta, y = r sin theta``, spanned by
+    ``r^n cos(l theta)`` and ``r^n sin(l theta)`` with ``l <= n`` and ``n - l`` even. The 1-forms are the gradients
+    of those and the forms ``q (x dy - y dx) = q r^2 dtheta`` with ``q`` of degree at most ``order - 2``. The 2-forms
+    are ``q dx dy = q r dr dtheta``. In ``r`` each power has the coefficients of :func:`_radial_coefficients`. In
+    theta a primal coefficient is the value at the centre of the spline, a derivative coefficient the integral
+    between two centres. These two samplings commute with the differences, so the gradient of a 0-form axis function
+    and the curl of a 1-form one are again axis functions up to their radial ring ``order`` (respectively ``order -
+    1`` for the derivative splines in ``r``), which belongs to the first ring of the bulk.
+
+    Returns per 2-D form degree a list of groups, one per angular mode and parity under ``theta -> -theta``. A group
+    is an array ``(n_functions, n_components, order + 1, m)`` of the coefficients on the radial rings ``0 ..
+    order`` (the derivative rings ``0 .. order - 1``, the last entry zero) and the ``m`` theta functions. The
+    functions of a group are orthonormal."""
+    C = _radial_coefficients(T_r, p, order)
+    theta = 2 * np.pi * (np.arange(m + 1) - (p - 1) / 2.0) / m
+    K = order
+
+    def primal(ell, cs):
+        return (np.cos if cs else np.sin)(ell * theta[:m])
+
+    def integral(ell, cs):
+        if ell == 0:
+            return np.ones(m)
+        anti = np.sin(ell * theta) / ell if cs else -np.cos(ell * theta) / ell
+        return np.diff(anti)
+
+    def dr(c):
+        out = np.zeros(K + 1)
+        out[:K] = np.diff(c)
+        return out
+
+    modes = [(n, ell, cs) for n in range(K + 1) for ell in range(n % 2, n + 1, 2) for cs in ((True, False) if ell else (True,))]
+    groups = ({}, {}, {})
+    for n, ell, cs in modes:
+        S, Sd = primal(ell, cs), np.roll(primal(ell, cs), -1) - primal(ell, cs)
+        groups[0].setdefault((ell, cs), []).append(np.outer(C[n], S)[None])
+        if n > 0:      # the gradient: parity of the scalar
+            groups[1].setdefault((ell, cs), []).append(np.stack([np.outer(dr(C[n]), S), np.outer(C[n], Sd)]))
+        if n + 2 <= K:     # q r^2 dtheta and q r dr dtheta: the opposite parity
+            I_th = integral(ell, cs)
+            groups[1].setdefault((ell, not cs), []).append(np.stack([np.zeros((K + 1, m)), np.outer(C[n + 2], I_th)]))
+            groups[2].setdefault((ell, not cs), []).append(np.outer(dr(C[n + 2]), I_th)[None])
+    out = []
+    for g in groups:
+        blocks = []
+        for key in sorted(g):
+            A = np.stack(g[key])
+            q, _ = np.linalg.qr(A.reshape(len(A), -1).T)
+            blocks.append(q.T.reshape(A.shape))
+        out.append(blocks)
+    return out
+
+
+def ring_layout(form, dirichlet, counts=None, order=1):
     """The rows of :func:`build_extraction` away from the axis, as one record ``(c, a, m, derivative, first, n_z)``
     per component ``c`` and raw radial index ``a``. Ring ``a`` of the component carries a uniform periodic theta
     space with ``m`` cells, of derivative splines if ``derivative``, and its basis function with theta index ``g``
     and zeta index ``l`` is row ``first + g n_z + l``. ``counts`` are the theta counts of the primal radial basis
     functions (:func:`graded_theta_counts`), ``None`` for ``n_theta`` everywhere. A ring of derivative splines in
-    ``r`` sits between two primal rings and takes the count of the outer one."""
+    ``r`` sits between two primal rings and takes the count of the outer one. The axis functions of axis order
+    ``order`` take the primal rings ``0 .. order`` and the derivative rings ``0 .. order - 1``."""
     counts = _counts(form, counts)
     o = 1 if dirichlet else 0
-    first = _core_size(form)
+    first = _core_size(form, order)
     records = []
     for c, shape in enumerate(form.shape):
         derivative_r = 0 in form.derivative_axes(c)
         derivative_t = 1 in form.derivative_axes(c)
-        rings = range(1, form.dr) if derivative_r else range(2, form.nr - o)
+        rings = range(order, form.dr) if derivative_r else range(order + 1, form.nr - o)
         for a in rings:
             m = int(counts[a + 1] if derivative_r else counts[a])
             records.append((c, a, m, derivative_t, first, int(shape[2])))
@@ -327,7 +420,7 @@ def ring_layout(form, dirichlet, counts=None):
     return records
 
 
-def gram_blocks(form, dirichlet, counts):
+def gram_blocks(form, dirichlet, counts, order=1):
     """The blocks of ``(E E^T)^-1`` away from the axis rows of a graded space, as ``(rows, inverse)``: ``rows``
     (shape ``(n, m)``) holds the rows of one ring and zeta layer, ``inverse`` is ``(R^T R)^-1`` of its knot
     insertion ``R``. Rings with the full theta count are left out (``R = I``). In float32 ``inverse`` is a
@@ -335,7 +428,7 @@ def gram_blocks(form, dirichlet, counts):
     keep its float64 value."""
     groups = {}
     p = form.Lambda[1].p
-    for c, a, m, derivative, first, nz in ring_layout(form, dirichlet, counts):
+    for c, a, m, derivative, first, nz in ring_layout(form, dirichlet, counts, order):
         n = form.shape[c][1]
         if m == n:
             continue
@@ -349,41 +442,30 @@ def gram_blocks(form, dirichlet, counts):
     return tuple(blocks)
 
 
-def build_extraction(form, xi, dirichlet, counts=None):
-    """The extraction ``E`` of the k-form space ``form`` and the indices of its polar core rows.
+def axis_blocks(form, order, m0):
+    """The axis functions of axis order ``order >= 2`` of the k-form space ``form`` on the raw tensor-product
+    coefficients, per block of :data:`_CORE_BLOCKS` in row order, as ``(comps, functions, n_layers)``. ``comps`` lists
+    the 3-D components ``(c, sign)`` of the block, ``functions`` per axis function one array per component of shape
+    ``(order + 1, n_theta of c)`` with its coefficients on the raw radial rings ``0 .. order`` (sign included), and
+    each function is repeated on every one of the ``n_layers`` zeta layers. The theta functions are the
+    :func:`_core_vectors` on ``m0`` cells inserted into the raw theta basis of the component."""
+    p = form.Lambda[1].p
+    vectors = _core_vectors(np.asarray(form.Lambda[0].T), p, order, m0)
+    out = []
+    for degree, comps in _CORE_BLOCKS[form.k]:
+        lift = [prolongation(m0, form.shape[c][1], p, 1 in form.derivative_axes(c)) for c, _ in comps]
+        functions = [[sign * (grid @ R.T) for (_, sign), R, grid in zip(comps, lift, v)]
+                     for group in vectors[degree] for v in group]
+        out.append((comps, functions, form.shape[comps[0][0]][2]))
+    return out
 
-    The first rows of ``E`` are the axis functions, built with the polar weights ``xi`` of
-    :func:`get_xi` on the coarsest theta count. These are the polar core rows. The other rows
-    follow :func:`ring_layout`: per component, all radial rings from ring 2 outwards (from ring 1
-    for a component with the derivative basis in ``r``), each with its own theta count. A row is
-    the knot insertion of one coarse theta function into the raw functions of its ring, and on a
-    uniform space it selects one raw function. With ``dirichlet`` the outermost ring of the primal
-    radial basis is dropped, which imposes homogeneous Dirichlet conditions at ``r = 1``.
 
-    Returns ``(E, core_rows)``, ``E`` a :class:`SparseMatrix` of shape
-    ``(n_extracted, form.n)``.
-    """
-    xi = np.asarray(xi)
+def _surgery_rows(form, xi, col, append):
+    """The axis rows of axis order 1: the C^1 polar surgery of Toshniwal et al. with the weights ``xi`` of
+    :func:`get_xi`, written by ``append(row, cols, values)``. Returns the number of rows."""
     p = form.Lambda[1].p
     m0 = xi.shape[2]
     R0, R1 = prolongation(m0, form.nt, p, False), prolongation(m0, form.dt, p, True)
-    offsets = np.cumsum([0] + [math.prod(s) for s in form.shape])
-    rows, cols, data, core = [], [], [], []
-
-    def col(c, i, j, m):
-        return offsets[c] + np.ravel_multi_index((i, j, m), form.shape[c])
-
-    def append(row, col_idx, values):
-        col_idx = np.asarray(col_idx, dtype=np.int32).reshape(-1)
-        values = np.asarray(values, dtype=np.float64).reshape(-1)
-        valid = values != 0.0
-        if not np.any(valid):
-            return
-        core.append(int(row))
-        rows.append(np.full(int(np.count_nonzero(valid)), row, dtype=np.int32))
-        cols.append(col_idx[valid])
-        data.append(values[valid])
-
     row0 = 0
     for block in _SURGERY[form.k]:
         if block[0] == "rings":
@@ -406,8 +488,58 @@ def build_extraction(form, xi, dirichlet, counts=None):
                     append(row, col(c_t, 1, js_t, m), R1 @ (xi[q, 1, (g + 1) % m0] - xi[q, 1, g]))
                     append(row, col(c_r, 0, js_r, m), sign * (R0 @ (xi[q, 1, g] - xi[q, 0, g])))
             row0 += 2 * n_layers
+    return row0
 
-    for c, a, m, derivative, first, nz in ring_layout(form, dirichlet, counts):
+
+def build_extraction(form, dirichlet, counts=None, order=1):
+    """The extraction ``E`` of the k-form space ``form`` and the indices of its polar core rows.
+
+    The first rows of ``E`` are the axis functions of axis order ``order`` (:func:`axis_blocks`): the polynomial
+    forms of degree ``order - k`` in the plane, times each zeta function, written on the radial rings ``0 ..
+    order``. They are sampled on the theta count of the first bulk ring (ring ``order + 1``) and inserted into the
+    raw theta functions. Order 1 keeps the basis of the C^1 polar surgery (:func:`_surgery_rows`), which spans the
+    same spaces. These are the polar core rows. A function of this space is ``C^order`` at the axis up to
+    the theta sampling for ``order <= p``. The other rows follow :func:`ring_layout`: per component, all radial
+    rings from ring ``order + 1`` outwards (from ring ``order`` for a component with the derivative basis in
+    ``r``), each with its own theta count. A row is the knot insertion of one coarse theta function into the raw
+    functions of its ring, and on a uniform space it selects one raw function. With ``dirichlet`` the outermost
+    ring of the primal radial basis is dropped, which imposes homogeneous Dirichlet conditions at ``r = 1``.
+
+    Returns ``(E, core_rows)``, ``E`` a :class:`SparseMatrix` of shape
+    ``(n_extracted, form.n)``.
+    """
+    p = form.Lambda[1].p
+    m0 = int(_counts(form, counts)[order + 1])
+    offsets = np.cumsum([0] + [math.prod(s) for s in form.shape])
+    rows, cols, data, core = [], [], [], []
+
+    def col(c, i, j, m):
+        return offsets[c] + np.ravel_multi_index((i, j, m), form.shape[c])
+
+    def append(row, col_idx, values):
+        col_idx = np.asarray(col_idx, dtype=np.int32).reshape(-1)
+        values = np.asarray(values, dtype=np.float64).reshape(-1)
+        valid = values != 0.0
+        if not np.any(valid):
+            return
+        core.append(int(row))
+        rows.append(np.full(int(np.count_nonzero(valid)), row, dtype=np.int32))
+        cols.append(col_idx[valid])
+        data.append(values[valid])
+
+    row0 = 0
+    if order == 1:
+        row0 = _surgery_rows(form, get_xi(m0, p), col, append)
+    else:
+        for comps, functions, n_layers in axis_blocks(form, order, m0):
+            for v in functions:
+                for m in range(n_layers):
+                    for (c, _), fine in zip(comps, v):
+                        i, j = np.nonzero(fine)
+                        append(row0 + m, col(c, i, j, m), fine[i, j])
+                row0 += n_layers
+
+    for c, a, m, derivative, first, nz in ring_layout(form, dirichlet, counts, order):
         R = prolongation(m, form.shape[c][1], p, derivative)
         j, g = np.nonzero(R)
         iz = np.arange(nz)

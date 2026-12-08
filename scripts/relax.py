@@ -261,7 +261,7 @@ def main(cfg, fit=None):
         path = os.path.join(ckpt_dir, name)
         write_checkpoint(path, state, step, seq)
         if carry_map:
-            write_map(path, seq.map)
+            write_map(path, seq)
         if cfg.mesh or iota_target is not None:
             with h5py.File(path, "a") as fh:
                 if cfg.mesh:

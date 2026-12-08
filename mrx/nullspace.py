@@ -82,12 +82,20 @@ def _constant_seed(space, k):
 
 
 def _constant(space, k):
-    """The constant ``k``-form (k = 0, 3) of ``space``: the vector of ones, reduced on a parity view, where a
-    mirror pair of DoFs carries the weight ``1 / sqrt 2``."""
-    if space.parity is None:
-        return jnp.ones(space.n(k))
-    X = space.reduction[(k, space.dirichlet)]
-    return X.T @ jnp.ones(X.forward_shape[0])
+    """The constant ``k``-form (k = 0, 3) of ``space``: for k = 0 the DoFs of the function 1, for k = 3 the integrals
+    of the basis functions, the load of the logical density 1, on a parity view reduced by ``X^T``. Every raw spline
+    has the coefficient 1 in the function 1 and the integral 1 (the derivative splines have unit integrals). So the
+    0-form is the least squares fit of the raw ones, exact since the constant is in the space, and the 3-form vector
+    is ``E`` applied to them. Both are the vector of ones on a space of axis order 1, whose axis functions are a
+    partition of unity."""
+    form = (space.basis_0, space.basis_1, space.basis_2, space.basis_3)[k]
+    ones = lift(jnp.ones(form.n))
+    if k == 0:
+        return space.conforming(ones, 0)
+    key = (int(k), space.dirichlet)
+    base = space if space.parity is None else space._base
+    v = base.extraction[key] @ ones
+    return v if space.parity is None else space.reduction[key].T @ v
 
 
 def compute_nullspaces(seq, *, verbose=True):

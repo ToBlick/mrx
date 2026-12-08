@@ -56,7 +56,7 @@ import numpy as np
 import mrx
 import mrx.operators as op
 from mrx.differential_forms import DifferentialForm
-from mrx.extraction_operators import (build_extraction, conforming_restriction, core_gram_inverse, dirichlet_dofs, get_xi,
+from mrx.extraction_operators import (build_extraction, conforming_restriction, core_gram_inverse, dirichlet_dofs,
                                       gram_blocks)
 from mrx.geometry import SYMMETRIES, SequenceGeometry, map_jacobian_at
 from mrx.incidence import build_matrixfree_incidence, build_polar_derivative
@@ -95,7 +95,12 @@ class DeRhamSequence():
         theta_counts: the theta count of every primal radial basis function of a graded space
             (:func:`~mrx.extraction_operators.graded_theta_counts`), or ``None`` for ``n_theta`` on
             every ring. Each count is ``n_theta`` divided by a power of two, the counts do not
-            decrease outward and the three innermost are equal. Needs uniform theta knots.
+            decrease outward and the innermost ``axis_order + 2`` are equal. Needs uniform theta knots.
+        axis_order: the polynomial degree ``K`` of the axis functions (:func:`~mrx.extraction_operators.build_extraction`):
+            the 0-forms are ``C^K`` at the axis for ``K <= p``, and the axis functions take the radial rings
+            ``0 .. K``. ``1`` is the classical polar spline space. ``None`` is the spline degree ``p``, the
+            highest order the splines hold exactly (Remmerswaal's polar order ``r = p``). A checkpoint stores its own
+            (:func:`mrx.relaxation.loop.checkpoint_attrs`, 1 if it stores none).
         equilibrium: the parsed geometry file (:func:`mrx.equilibria.read_equilibrium`), kept as
             :attr:`equilibrium` for the initial conditions, or ``None``.
         tol: relative residual of every solve (:data:`mrx.precision.SOLVE_TOL` by default).
@@ -116,12 +121,14 @@ class DeRhamSequence():
         geometry: the installed geometry (:meth:`set_geometry_from_map`), ``None`` before the first map.
         map_theta: the theta cells of the installed map, the same on every ring (``n_theta`` unless
             :func:`mrx.geometry.build_sequence` was given another).
+        map_axis_order: the axis order of the installed map's 0-form space, the axis order of the fields unless a
+            map of another order was read from a checkpoint (:func:`mrx.relaxation.mesh_motion.install_checkpoint_map`).
         operators: the preconditioners and harmonic forms (:meth:`build_preconditioners`),
             ``None`` after every :meth:`set_geometry_from_map`.
     """
 
-    def __init__(self, ns, p, *, nfp, symmetry, knots=None, theta_counts=None, equilibrium=None, tol=None,
-                 maxiter=10_000, quad_points=None):
+    def __init__(self, ns, p, *, nfp, symmetry, knots=None, theta_counts=None, axis_order=None, equilibrium=None,
+                 tol=None, maxiter=10_000, quad_points=None):
         if symmetry not in SYMMETRIES:
             raise ValueError(f"symmetry must be one of {SYMMETRIES}, got {symmetry!r}")
         if symmetry == "none" and int(nfp) != 1:
@@ -141,11 +148,20 @@ class DeRhamSequence():
               for T in (knots if knots is not None else (None,) * 3)]
         #: the theta count of every primal radial basis function (graded space), or ``None`` (uniform)
         self.theta_counts = None if theta_counts is None else tuple(int(m) for m in theta_counts)
+        #: the polynomial degree of the axis functions
+        self.axis_order = self.p if axis_order is None else int(axis_order)
+        #: the axis order of the installed map, that of the fields unless a checkpoint's map has another
+        self.map_axis_order = self.axis_order
+        K = self.axis_order
+        m_core = self.ns[1] if self.theta_counts is None else self.theta_counts[K + 1]
+        if not 1 <= K < self.ns[0] - 2 or m_core <= max(self.p, 2 * K):
+            raise ValueError(f"axis_order {K} needs n_r > {K + 2} and more than {max(self.p, 2 * K)} theta cells "
+                             "on its first bulk ring")
         if self.theta_counts is not None:
             m, nt = np.asarray(self.theta_counts), self.ns[1]
             ratio = nt // m
             if (len(m) != self.ns[0] or Ts[1] is not None or np.any(nt % m) or np.any(ratio & (ratio - 1))
-                    or np.any(np.diff(m) < 0) or len(set(m[:3])) != 1 or m[0] <= self.p):
+                    or np.any(np.diff(m) < 0) or len(set(m[:K + 2])) != 1 or m[0] <= self.p):
                 raise ValueError(f"theta_counts {self.theta_counts} do not grade n_theta = {nt} over "
                                  f"{self.ns[0]} radial functions (see DeRhamSequence)")
         self.basis_0, self.basis_1, self.basis_2, self.basis_3 = [
@@ -172,9 +188,9 @@ class DeRhamSequence():
         # the position of each Dirichlet DoF among the free DoFs, per degree (restrict and extend)
         forms = (self.basis_0, self.basis_1, self.basis_2, self.basis_3)
         self._dirichlet_dofs = {k: jnp.asarray(dirichlet_dofs(forms[k], self.theta_counts, self.extraction[(k, False)],
-                                                              self.extraction[(k, True)]))
+                                                              self.extraction[(k, True)], K))
                                 for k in range(4)}
-        self._gram = {(k, d): gram_blocks(forms[k], d, self.theta_counts) for k in range(4) for d in (False, True)}
+        self._gram = {(k, d): gram_blocks(forms[k], d, self.theta_counts, K) for k in range(4) for d in (False, True)}
         # computed on the host from the extraction's entries, which a compiled function of a full sequence traces
         self._core_gram = {key: core_gram_inverse(e, self.core[key]) for key, e in self.extraction.items()}
 
@@ -206,14 +222,9 @@ class DeRhamSequence():
         if self.half_period:
             self._parity_views = {s: self._parity_view(s) for s in (1, -1)}
 
-    def _xi(self):
-        """The polar weights on the coarsest theta count."""
-        return get_xi(self.ns[1] if self.theta_counts is None else self.theta_counts[0], self.p)
-
     def _extractions(self):
         """The extraction operators and their axis rows for every ``(k, dirichlet)``."""
-        xi = self._xi()
-        built = {(k, d): build_extraction(form, xi, d, self.theta_counts)
+        built = {(k, d): build_extraction(form, d, self.theta_counts, self.axis_order)
                  for k, form in enumerate((self.basis_0, self.basis_1, self.basis_2, self.basis_3))
                  for d in (False, True)}
         return {key: e for key, (e, _) in built.items()}, {key: c for key, (_, c) in built.items()}

@@ -26,11 +26,15 @@ from mrx.relaxation.twist import (IOTA_TOL, current_on_label, iota_fit, iota_new
                                  project_iota_target)
 from test.conftest import field_error
 
-#: The projections: the field, the weak current against the projected exact current, the pressure against the
-#: exact pressure, the largest local mean of the transform's miss over the largest transform and the projection of
-#: the flux ratios: 2.3e-3, 1.95e-2, 4.5e-3, 3.6e-5 and 6.0e-5 measured on the tokamak (12,16,8), 5 profile cells, in
-#: float64 and float32 (2026-11-23, the 3-form pressure 2026-11-24: the weak 0-form pressure was 9.7e-3).
-BANDS = dict(B=3e-3, J=2.5e-2, p=6e-3, iota=7e-5, iota_fit=8e-5)
+#: The projections: the field, the weak current against the projected exact current, the pressure against the exact
+#: pressure, the largest local mean of the transform's miss over the largest transform and the projection of the flux
+#: ratios: 5.09e-3, 6.52e-2, 1.03e-2, 4.7e-5 and 5.9e-5 measured on the tokamak (12,16,8), 5 profile cells, float64,
+#: at the fixture's axis order K = p = 2 (2026-12-04). At K = 1 the first three were 2.3e-3, 1.95e-2, 4.5e-3
+#: (2026-11-23, the 3-form pressure 2026-11-24). The field's loss at K = 2 is the space's: the L2 best approximation of
+#: the exact field in the 2-forms is 4.5e-3 against 1.9e-3 at K = 1 (1.7e-3 against 0.67e-3 on (18,24,8), the same
+#: order), 88 % of it in the two radial cells the axis functions' derivative rings take. At p = 3 the best
+#: approximation is 8.7e-4 at K = 3 against 7.4e-4 at K = 1.
+BANDS = dict(B=7e-3, J=8e-2, p=1.4e-2, iota=7e-5, iota_fit=8e-5)
 #: The end of the run with the exact targets: the pressure against the projected target, 3.4e-3 (the weak 0-form
 #: pressure was 9.2e-3), and the transform's weak residual, 7.5e-7 when the stopping rule ends the run after 15 steps
 #: (rebuilds at 0, 5, 10, 15: shell rows 5.5e-3, 4.5e-5, 3.1e-6, 1.5e-7, iota r_max 3.7e-5, 4.4e-4, 1.4e-5, 6.0e-7,

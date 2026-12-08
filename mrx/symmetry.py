@@ -196,7 +196,7 @@ def _free_reflection(seq, k, dirichlet, e):
     n_free = e.forward_shape[0]
     core = np.asarray(seq.core[(k, dirichlet)])
     perm_free, sign_free = np.arange(n_free), np.ones(n_free)
-    for c, a, m, derivative, first, nz in ring_layout(form, dirichlet, seq.theta_counts):
+    for c, a, m, derivative, first, nz in ring_layout(form, dirichlet, seq.theta_counts, seq.axis_order):
         _, perm_z, sgn, _ = seq.reflection_plan[k][c]
         g, iz = np.meshgrid(np.arange(m), np.arange(nz), indexing="ij")
         g_r = reflection_permutation(m, p - 1 if derivative else p)[g]
@@ -218,13 +218,13 @@ def _orbits(seq, k, dirichlet, parity):
     e = seq.extraction[(k, dirichlet)]
     perm_free, sign_free, core, ERE_core = _free_reflection(seq, k, dirichlet, e)
     if core.size:
-        # a signed permutation on the core rows too: the surgery weights sit at the splines' centres (get_xi)
+        # a signed permutation on the core rows too: the axis functions are sampled at the splines' centres (build_extraction)
         tol = 1e3 * float(np.finfo(np.float64).eps)
         C = core_gram_inverse(e, core) @ ERE_core
         C = np.where(np.abs(C) < tol, 0.0, C)
         if np.any(np.count_nonzero(C, axis=1) != 1) or np.abs(np.abs(C[C != 0]) - 1.0).max() > tol:
             raise RuntimeError("the free-space reflection is not a permutation on the polar core rows: "
-                               "the surgery weights are not at the splines' centres (get_xi)")
+                               "the axis functions are not sampled at the splines' centres (build_extraction)")
         ci, cj = np.nonzero(C)
         perm_free[core[ci]], sign_free[core[ci]] = core[cj], np.sign(C[ci, cj])
 

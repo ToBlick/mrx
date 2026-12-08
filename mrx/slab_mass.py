@@ -384,7 +384,7 @@ class SlabMass:
             return mass @ x if split is None else sum(mass @ part for part in split(x))
         mass_1d = _kron_mass_model_1d(seq, k)
         layouts, info = _layout(E, shapes, seq.p, ring_layout(getattr(seq, f"basis_{k}"), seq.dirichlet,
-                                                               seq.theta_counts))
+                                                               seq.theta_counts, seq.axis_order))
         # the mass couples degrees of freedom less than p + 1 theta cells apart
         blocks = [_probe(apply_mass, idx, sizes, n, info, seq.p + 1) for idx, sizes in layouts]
         nz, ns, b = layouts[0][0].shape

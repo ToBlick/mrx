@@ -404,7 +404,7 @@ def _tensor_blocks(seq, k):
     p = form.Lambda[1].p
     core = np.asarray(seq.core_rows(k))
     blocks = []
-    for c, a, m, derivative, first, nz in ring_layout(form, seq.dirichlet, seq.theta_counts):
+    for c, a, m, derivative, first, nz in ring_layout(form, seq.dirichlet, seq.theta_counts, seq.axis_order):
         if blocks and blocks[-1][0] == c and blocks[-1][4][1] == m:
             _, _, _, (r0, nr), _, R = blocks.pop()
         else:
