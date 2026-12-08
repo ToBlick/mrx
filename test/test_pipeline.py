@@ -68,7 +68,7 @@ def test_the_pipeline_ends_at_the_exact_equilibrium(eq, seq, b0, files, minor):
         margin = (iota_m * a_m / R_m) ** 2 / ANISOTROPY
         ts = TimeStepper(seq=seq, newton=True)
         p_star = lambda s: jnp.asarray(eq.mu0_p_of_s(np.asarray(s)))   # noqa: E731
-        loop = dict(target=None, moves=[])
+        loop = dict(target=None, moves=[], columns=None)
 
         def rebuild(state, it):
             nonlocal ts
@@ -85,7 +85,8 @@ def test_the_pipeline_ends_at_the_exact_equilibrium(eq, seq, b0, files, minor):
             ts_k = ts.with_shells(shells)
             if loop["target"] is None:
                 loop["target"] = np.asarray(current_on_label(seq, state.B_n, T, profile_cells(seq)), dtype=np.float64)
-            slips, loop["target"], _ = iota_newton(seq, state.B_n, T, s_q, eq.iota, ts_k, loop["target"])
+            slips, loop["target"], _, loop["columns"] = iota_newton(seq, state.B_n, T, s_q, eq.iota, ts_k,
+                                                                     loop["target"], C=loop["columns"])
             return state, ts_k.with_slips(slips)
         res = relax(initial_state(B0, ts), ts, steps=STEPS, chunk=CHUNK, rebuild=rebuild)
         B = res.state.B_n

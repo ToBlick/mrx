@@ -38,7 +38,8 @@ The step is taken before every chunk of Newton steps. The chunk then runs with t
   unknowns, :func:`current_on_label` the moments of a field, :func:`current_target` those of a target and
   :func:`current_error` the current's error against them.
 - :func:`iota_residual` is the weak residual of a target transform on the profile space, :func:`slip_transform`
-  its change along the slips and :func:`iota_newton` the outer Newton step with them.
+  its change along the slips, :func:`iota_update` the outer Newton step from them and the equilibrium's response to
+  the target, :func:`iota_newton` that step for a relaxation and :func:`outer_step_merit` the size of the step.
 - :func:`iota_fit` is the transform as a spline in ``s``, the L2 projection of the ratios of its weighted poloidal
   and toroidal fluxes (:func:`transform_moments`),
   :func:`project_iota_target` a target transform projected onto the same splines, and
@@ -68,6 +69,7 @@ from mrx.relaxation.physics import current as weak_current
 from mrx.relaxation.shells import LABEL_TOL, PROFILE_DEGREE, profile_basis, profile_cells
 from mrx.solvers import solve_singular_cg
 from mrx.spline_bases import DerivativeSpline, basis_table
+from mrx.timings import timed
 
 #: Gauss-Legendre points per profile cell of the projection of a target transform given as a function
 #: (:func:`project_iota_target`): exact for a polynomial target of degree up to 13.
@@ -75,19 +77,6 @@ TARGET_POINTS = 8
 #: The transform is at its target when every local mean of its miss, the weak residual of :func:`iota_residual`, is
 #: below this fraction of the target's largest magnitude: ``relax.py --seed`` waits for it with ``--iota.target``.
 AT_TARGET = 1e-2
-
-
-#: The largest local mean of the transform's miss, ``max_j |r_j|`` of :func:`iota_residual` (per full turn), at which the
-#: iota loop has settled. On shearedE the loop's residual settles at 2e-7 .. 9e-7 (the profile space of
-#: :func:`~mrx.relaxation.shells.profile_cells`), on W7-X standard (24,48,28) and HSX (24,48,32) it still moved between
-#: 3e-6 and 1e-5 after 300 steps (2026-11-24).
-IOTA_TOL = 1e-6
-#: The error of the current's moments against the target's (:func:`current_error`) below which the prescribed current
-#: has settled. The moments are the slip rows of the Newton step, ``Z (mu - mu*)``, the derivatives of the energy less
-#: the target's work along the slips: a component of the gradient, as the force is. At the force bar
-#: (:data:`mrx.relaxation.loop.FORCE_TOL`, the squared residual 1e-8) the force is 1e-4 of ``||grad(B^2/2)||``, and the
-#: rows are held to the same relative size. Against a zero target the error is absolute, in T m.
-CURRENT_TOL = 1e-4
 
 
 def _axis_angle_gradient(seq, B):
@@ -393,48 +382,103 @@ def slip_transform(residual, B, change, n):
                      for j in range(n)], 1)
 
 
-@eqx.filter_jit
-def _slip_responses(ts, B, slips):
-    """``(d, C, info)``: the slips ``d`` of the Gauss-Newton direction of the stepper ``ts`` (its harmonic flows,
-    shells and Newton settings) with the ``slips`` at the field ``B``, and ``C`` ``(L, L)``, the slips of its
-    derivatives along the target's moments, with the signed MINRES counts. The target enters only the slip rows'
-    right-hand side ``g - T_t M B``, ``g = -Z mu*``, so the column ``j`` is the solution for the right-hand side
-    ``-Z e_j`` in the slip rows and zero elsewhere."""
+def _slip_solve(ts, B, load, shells, slips):
+    """The slips of the Gauss-Newton direction of the stepper ``ts`` (its harmonic flows and Newton settings) at the
+    field ``B`` for the force ``load``, the ``shells`` and the ``slips``, and the signed MINRES count."""
     from mrx.relaxation.newton import target_direction
-    seq = ts.seq
-    _, load = ts._lorentz(B, None)
-    a0 = jnp.zeros(seq.even.n(1), B.dtype)
+    out = target_direction(ts.seq, B, load, jnp.zeros(ts.seq.even.n(1), B.dtype), ts.harmonic_flows, shells, slips,
+                           ts.newton_penalty, ts.newton_tol, ts.newton_maxiter, ts.newton_mass_solve_tol)
+    return out[5], out[2]
 
-    def solve(load_, shells, sl):
-        out = target_direction(seq, B, load_, a0, ts.harmonic_flows, shells, sl, ts.newton_penalty, ts.newton_tol,
-                               ts.newton_maxiter, ts.newton_mass_solve_tol)
-        return out[5], out[2]
-    d, info = solve(load, ts.shells, slips)
+
+@eqx.filter_jit
+def _direction_slips(ts, B, slips):
+    """``(d, info)``: the slips ``d`` of the Gauss-Newton direction of the stepper ``ts`` (its shells too) with the
+    ``slips`` at the field ``B``, and the signed MINRES count."""
+    return _slip_solve(ts, B, ts._lorentz(B, None)[1], ts.shells, slips)
+
+
+@eqx.filter_jit
+def _slip_columns(ts, B, slips):
+    """``(C, info)``: ``C`` ``(L, L)``, the slips of the derivatives of the Gauss-Newton direction of the stepper
+    ``ts`` at the field ``B`` along the target's moments, and the signed MINRES counts. The target enters only the slip
+    rows' right-hand side ``g - T_t M B``, ``g = -Z mu*``, so the column ``j`` is the solution for the right-hand side
+    ``-Z e_j`` in the slip rows and zero elsewhere."""
+    seq = ts.seq
     shells0 = None if ts.shells is None else eqx.tree_at(lambda x: x.g_p, ts.shells, jnp.zeros_like(ts.shells.g_p))
     TtMB = slips.maps(seq)[1](seq.odd.M[2] @ B)
     Z = jnp.sum(seq.quad.w_z)
+    zero = jnp.zeros_like(ts._lorentz(B, None)[1])
 
     def column(e):
-        return solve(jnp.zeros_like(load), shells0, eqx.tree_at(lambda x: x.g, slips, TtMB - Z * e))
+        return _slip_solve(ts, B, zero, shells0, eqx.tree_at(lambda x: x.g, slips, TtMB - Z * e))
     C, infos = jax.lax.map(column, jnp.eye(slips.g.size, dtype=B.dtype))
-    return d, C.T, jnp.concatenate([info[None], infos])
+    return C.T, infos
 
 
-def iota_newton(seq, B, T, s_q, iota, ts, mu_star, shift=None):
-    """``(slips, mu_new, record)``: the outer loop's Newton step on the current target's moments ``mu_star`` for the
+@eqx.filter_jit
+def _outer_step(ts, B, slips, q):
+    from mrx.relaxation.merit import merit
+    from mrx.relaxation.newton import target_step
+    seq = ts.seq
+    _, load = ts._lorentz(B, None)
+    shells0 = None if ts.shells is None else eqx.tree_at(lambda x: x.g_p, ts.shells, jnp.zeros_like(ts.shells.g_p))
+    TtMB = slips.maps(seq)[1](seq.odd.M[2] @ B)
+    sl = eqx.tree_at(lambda x: x.g, slips, TtMB - jnp.sum(seq.quad.w_z) * q.astype(slips.g.dtype))
+    _, rows, info = target_step(seq, B, jnp.zeros_like(load), ts.harmonic_flows, shells0, sl, ts.newton_penalty,
+                                ts.newton_tol, ts.newton_maxiter, ts.newton_mass_solve_tol)
+    m, shares = merit(rows, 0.5 * seq.odd.l2_norm_sq(B, 2))
+    return m, shares, info
+
+
+def outer_step_merit(ts, B, slips, q):
+    """``(m_out, shares, info)``: the size of the outer step ``q`` of the current target's moments in the merit's
+    norm, ``m_out^2 = (delta_q y)^T D (delta_q y) / E`` (:func:`mrx.relaxation.newton.target_step`): ``delta_q y`` the
+    change of the equilibrium the step makes, from one solve of the Newton system with the slips' right-hand side
+    ``-Z q`` alone, ``D`` the inverse of the Newton step's preconditioner and ``E`` the field energy, as in the merit of
+    the residual (:mod:`mrx.relaxation.merit`). ``shares`` are the blocks' parts of ``m_out^2``, ``info`` the signed
+    MINRES count. ``ts`` holds the shells of the step, ``slips`` the slips on the field's label."""
+    m, shares, info = _outer_step(ts, B, slips, jnp.asarray(q))
+    return float(m), {k: float(v) for k, v in shares.items()}, int(info)
+
+
+def iota_update(r, R, C, mu_star, d_N=None):
+    """``(lam, delta, record)``: the outer loop's Newton step on the current target's moments ``mu_star`` for the
+    weak residual ``r`` of the target transform (:func:`iota_residual`, less a continuation's shift), with ``R`` its
+    change along the slips (:func:`slip_transform`) and ``C`` the slips of the equilibrium's change along the target's
+    moments, one column per moment (the sensitivity system ``delta^2 W delta_q y = -(q . d_p) delta_y W`` solved for
+    ``q = e_j``). Ideal moves keep the transform on the label's surfaces, so ``R C`` is the derivative of ``r`` along
+    the target and the step solves ``R C delta = -r_eq``, ``r_eq = r + R d_N`` with ``d_N`` the slips of the Newton
+    direction at ``mu_star`` (none for a field at its equilibrium): a square system on the profile space
+    (solved by least squares). ``lam = mu_star + delta`` is the new target. ``record`` holds ``r``, its largest
+    magnitude and rms in ``s``, ``lam``, ``delta`` and ``r_eq``. :func:`iota_newton` takes it."""
+    r = np.asarray(r, dtype=np.float64)
+    r_eq = r if d_N is None else r + R @ np.asarray(d_N, dtype=np.float64)
+    delta = np.linalg.lstsq(R @ np.asarray(C, dtype=np.float64), -r_eq, rcond=None)[0]
+    lam = np.asarray(mu_star, dtype=np.float64) + delta
+    w = moment_widths(r.size)
+    return lam, delta, dict(r=r.tolist(), r_max=float(np.abs(r).max()),
+                            r_rms=float(np.sqrt(np.sum(w * r ** 2) / np.sum(w))), lam=lam.tolist(),
+                            delta=delta.tolist(), r_eq=r_eq.tolist())
+
+
+def iota_newton(seq, B, T, s_q, iota, ts, mu_star, shift=None, C=None):
+    """``(slips, mu_new, record, C)``: the outer loop's Newton step on the current target's moments ``mu_star`` for the
     target transform ``iota(s)`` at the field ``B`` (label temperature ``T``, label ``s_q`` at the quadrature points),
     for the stepper ``ts`` (its Newton settings and shells), and the slips of the new target for the next chunk
     (:func:`build_slips`).
 
     The miss is the weak residual ``r`` on the profile space (:func:`iota_residual`). The target enters only the slip
     rows, so the derivative of the state along the target is ``-A^-1`` times the slip rows' derivative ``Z e_j``,
-    ``A`` the Gauss-Newton matrix of the step (:func:`_slip_responses`, one MINRES solve per moment, ``C`` their
-    slips). Ideal moves keep the poloidal flux of every flux surface as a function of its toroidal flux, so only the
+    ``A`` the Gauss-Newton matrix of the step (:func:`_slip_columns`, one MINRES solve per moment, ``C`` their
+    slips). Given ``C``, the columns of an earlier step, they are held and not solved: a chord step on the miss of
+    this field, for a loop that solves for a root and whose columns change little from step to step. ``C`` is
+    returned for the next step. Ideal moves keep the poloidal flux of every flux surface as a function of its toroidal flux, so only the
     slips change ``r``, by ``R d`` (:func:`slip_transform`). Before every chunk the field is still on its way to the
     equilibrium of the old target, hence the Newton direction's slips in the step. The step is the joint Newton step
     on the field and the target, ``R C delta = -(r + R d_N)``, ``d_N`` the slips of the Newton direction at
-    ``mu_star``: a square system on the profile space, with no least-squares fit and nothing carried from one chunk to
-    the next but the target. The Gauss-Newton matrix leaves out the second variation's terms in the current, so near a
+    ``mu_star`` (:func:`iota_update`): a square system on the profile space, with no least-squares fit and nothing
+    carried from one chunk to the next but the target. The Gauss-Newton matrix leaves out the second variation's terms in the current, so near a
     current-carrying equilibrium the step is a quasi-Newton step.
 
     ``shift`` (moments, optional) is subtracted from ``r``: the loop then aims at the transform whose weak residual
@@ -442,7 +486,11 @@ def iota_newton(seq, B, T, s_q, iota, ts, mu_star, shift=None):
 
     ``record`` holds ``r`` (local means of ``iota - iota*`` with the field's sign, less ``shift``), its largest magnitude and rms in
     ``s``, ``mu`` (the moments of ``B``), ``lam`` (the new target), ``delta``, ``r_eq = r + R d_N``, the MINRES
-    counts."""
+    counts (the direction's, then the columns' if solved), ``columns`` (``"solved"`` or ``"held"``) and ``m_out``
+    with ``m_out_shares`` and ``m_out_minres``, the size of the step ``delta`` of the target in the merit's norm
+    (:func:`outer_step_merit`): the change of the equilibrium the step makes, from its own sensitivity solve at this
+    field, so with held columns too it measures the step that is taken. ``timings`` holds the wall times of the
+    columns, the direction and ``m_out`` (:func:`mrx.timings.timed`)."""
     mu_star = jnp.asarray(mu_star, dtype=T.dtype)
     L = int(mu_star.size)
     slips, mu = build_slips(seq, B, T, mu_star)
@@ -452,17 +500,22 @@ def iota_newton(seq, B, T, s_q, iota, ts, mu_star, shift=None):
         # a continuation's target: the transform whose weak residual is ``shift``
         r = r - np.asarray(shift, dtype=np.float64)
     R = slip_transform(residual, B, slips.maps(seq)[0], L)
-    d_N, C, info = (np.asarray(v) for v in _slip_responses(ts, B, slips))
-    r_eq = r + R @ d_N.astype(np.float64)
-    delta = np.linalg.solve(R @ C.astype(np.float64), -r_eq)
-    lam = np.asarray(mu_star, dtype=np.float64) + delta
-    w = moment_widths(L)
-    rec = dict(r=r.tolist(), r_max=float(np.abs(r).max()), r_rms=float(np.sqrt(np.sum(w * r ** 2) / np.sum(w))),
-               mu=np.asarray(mu).tolist(), lam=lam.tolist(), delta=delta.tolist(), r_eq=r_eq.tolist(),
-               minres=info.tolist())
+    tm, held = {}, C is not None
+    infos = []
+    if not held:
+        with timed(tm, "columns"):
+            C, infos = (np.asarray(v) for v in _slip_columns(ts, B, slips))
+    with timed(tm, "direction"):
+        d_N, info = (np.asarray(v) for v in _direction_slips(ts, B, slips))
+    lam, delta, rec = iota_update(r, R, C, mu_star, d_N)
+    rec.update(mu=np.asarray(mu).tolist(), minres=[int(info)] + [int(v) for v in infos],
+               columns="held" if held else "solved")
+    with timed(tm, "m_out"):
+        rec["m_out"], rec["m_out_shares"], rec["m_out_minres"] = outer_step_merit(ts, B, slips, delta)
+    rec["timings"] = tm
     # the field changes hold the label alone: the new target changes only the right-hand side g = -Z mu*
     g = -jnp.sum(seq.quad.w_z) * jnp.asarray(lam, dtype=slips.g.dtype)
-    return eqx.tree_at(lambda x: x.g, slips, g), lam, rec
+    return eqx.tree_at(lambda x: x.g, slips, g), lam, rec, C
 
 
 @eqx.filter_jit
