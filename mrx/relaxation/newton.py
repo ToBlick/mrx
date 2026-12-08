@@ -24,6 +24,8 @@ At an equilibrium ``H`` is minus the ideal-MHD force operator at zero pressure.
   The curls do not reach ``h``, a divergence-free flow tangent to the wall, and only ``u = curl a + c h`` spans every
   incompressible flow. With stellarator symmetry ``h`` is odd and the force even, so the force has no harmonic part
   and the parity view of the flows holds no ``h``.
+* :func:`target_rows` is the norm of the right-hand side of that system in its preconditioner, by block, without a
+  solve: the merit of the state (:mod:`mrx.relaxation.merit`).
 
 The module constants are the production defaults of the Newton solve. :class:`mrx.relaxation.config.Newton` uses
 them as its defaults.
@@ -36,6 +38,7 @@ import numpy as np
 from mrx.operators import _mass_solve
 from mrx.optimization.shape_ad import map_jacobian
 from mrx.quadrature import evaluate_at_xq
+from mrx.relaxation.merit import potential_d
 from mrx.relaxation.physics import induction_field
 from mrx.solvers import minres
 from mrx.spline_bases import basis_derivative_table
@@ -299,7 +302,8 @@ def second_variation(seq, B, J=None, penalty=None, mass_tol=None):
 
 def newton_direction(seq, B, load, a_guess, kappa=NEWTON_PENALTY, tol=NEWTON_TOL, maxiter=NEWTON_MAXITER,
                      mass_tol=NEWTON_MASS_SOLVE_TOL):
-    """The Gauss-Newton direction at ``B`` among the curls. Returns ``(u, a, info)`` with ``u = curl a``.
+    """The Gauss-Newton direction at ``B`` among the curls. Returns ``(u, a, info, rows)`` with ``u = curl a`` and
+    ``rows`` the squared norm of the right-hand side in the preconditioner, ``dict(F=...)`` (:func:`target_rows`).
 
     It is the step of a domain whose flows hold no harmonic field, the even flows of a stellarator-symmetric
     sequence. Otherwise :func:`target_direction` adds the harmonic flow.
@@ -318,23 +322,25 @@ def newton_direction(seq, B, load, a_guess, kappa=NEWTON_PENALTY, tol=NEWTON_TOL
     penalty = parallel_penalty_profile(profiles, kappa)
     curl, curl_t, A = _newton_system(seq, B, penalty, mass_tol)
     atom = spline_preconditioner(seq, profiles, penalty)
+    rhs = curl_t(load)
 
     def P(x):
         return atom(even, x)
 
     def norm(r):
         return jnp.sqrt(r @ P(r))
-    a, info = newton_mr(A, P, curl_t(load), a_guess, tol, maxiter, norm)
-    return curl(a), a, jnp.asarray(info, dtype=jnp.int32)
+    a, info = newton_mr(A, P, rhs, a_guess, tol, maxiter, norm)
+    return curl(a), a, jnp.asarray(info, dtype=jnp.int32), dict(F=rhs @ P(rhs))
 
 
 def target_direction(seq, B, load, a_guess, harmonic=None, shells=None, slips=None, kappa=NEWTON_PENALTY,
                      tol=NEWTON_TOL, maxiter=NEWTON_MAXITER, mass_tol=NEWTON_MASS_SOLVE_TOL):
     """The Gauss-Newton direction with scalar borders: the amplitudes of the harmonic flows ``harmonic``, the shell
     volumes (:mod:`mrx.relaxation.shells`) and the poloidal flux slips (:class:`mrx.relaxation.twist.Slips`). Returns
-    ``(u, a, info, c_h, c, d, dB_slip)``: the velocity ``u = curl a + h^T c_h + W c``, the field change of the slips
-    ``dB_slip = T d``, so that the step's field change is ``curl Pi_1(u x H) + T d``, and the coefficients ``c_h``, ``c`` and
-    ``d`` (``None`` for what is not given).
+    ``(u, a, info, c_h, c, d, dB_slip, rows)``: the velocity ``u = curl a + h^T c_h + W c``, the field change of the
+    slips ``dB_slip = T d``, so that the step's field change is ``curl Pi_1(u x H) + T d``, the coefficients ``c_h``,
+    ``c`` and ``d`` (``None`` for what is not given) and the blocks of the right-hand side's squared norm in the
+    preconditioner (:func:`target_rows`).
 
     ``harmonic`` holds the harmonic 2-forms ``h`` of the flows as rows (``seq.even.nullspace(2)``), the one of a solid
     torus without stellarator symmetry. With the symmetry the even flows hold none and the force has no harmonic part.
@@ -356,6 +362,73 @@ def target_direction(seq, B, load, a_guess, harmonic=None, shells=None, slips=No
     targets' work along them. ``load`` is the unprojected Lorentz force ``J x H``: along the shells its gradient
     part is what counts. The slip block ``T_t M T`` is the energy's own second derivative along the slips, since the
     field is linear in ``d``."""
+    sy = _target_system(seq, B, load, a_guess, harmonic, shells, slips, kappa, mass_tol)
+    A, P, rhs, n_a, n_h, n_c = sy["A"], sy["P"], sy["rhs"], sy["n_a"], sy["n_h"], sy["n_c"]
+
+    def norm(r):
+        return jnp.sqrt(r @ P(r))
+    b = jnp.concatenate(rhs)
+    z0 = jnp.concatenate([a_guess, jnp.zeros(b.size - n_a, a_guess.dtype)])
+    z, info = newton_mr(A, P, b, z0, tol, maxiter, norm)
+    c_h = z[n_a:n_a + n_h] if harmonic is not None else None
+    c = z[n_a + n_h:n_a + n_h + n_c] if shells is not None else None
+    d = z[n_a + n_h + n_c:] if slips is not None else None
+    dB_slip = sy["T"](d) if slips is not None else None
+    return (sy["velocity"](z), z[:n_a], jnp.asarray(info, dtype=jnp.int32), c_h, c, d, dB_slip,
+            _rows(sy, b))
+
+
+def target_rows(seq, B, load, harmonic=None, shells=None, slips=None, kappa=NEWTON_PENALTY,
+                mass_tol=NEWTON_MASS_SOLVE_TOL):
+    """The squared norm of the right-hand side ``r`` of :func:`target_direction`'s system in its preconditioner
+    ``D^-1``, by block: ``dict(F=..., H=..., S=..., Y=...)`` for the potential, the harmonic amplitudes, the shells and
+    the slips (the blocks that are given). The sum is ``r^T D^-1 r``, the norm in which the Newton solve stops and
+    the square of the merit times the field energy (:mod:`mrx.relaxation.merit`). Nothing is solved: the system's
+    operator is applied once per harmonic form for that block's inverse, the preconditioner once."""
+    sy = _target_system(seq, B, load, jnp.zeros(seq.even.n(1)), harmonic, shells, slips, kappa, mass_tol)
+    return _rows(sy, jnp.concatenate(sy["rhs"]))
+
+
+def target_step(seq, B, load, harmonic=None, shells=None, slips=None, kappa=NEWTON_PENALTY, tol=NEWTON_TOL,
+                maxiter=NEWTON_MAXITER, mass_tol=NEWTON_MASS_SOLVE_TOL):
+    """``(z, rows, info)``: the solution ``z`` of :func:`target_direction`'s system for the right-hand side of
+    ``load``, ``shells`` and ``slips`` (by the same Newton-MR solve and preconditioner) and the blocks of its squared
+    norm ``z^T D z`` in the inverse ``D`` of the preconditioner ``D^-1`` (the merit's, :func:`target_rows`), by
+    block as there, and the signed count of the MINRES solve.
+
+    It is the norm of a change of the equilibrium: with the load zero, the shells' target work zero and the slips'
+    right-hand side ``-Z q``, ``z`` is the change ``delta_q y`` that the change ``q`` of the current target's moments
+    makes (the sensitivity system ``delta^2 W delta_q y = -(q . d_p) delta_y W``), and ``z^T D z / E`` the square of
+    its size in the merit's norm (:func:`mrx.relaxation.twist.iota_newton`). ``D`` on the potential is the inverse of
+    the spline atom, applied by conjugate gradients on the atom (:func:`mrx.relaxation.merit.potential_d`), on the
+    scalar blocks the blocks themselves."""
+    a0 = jnp.zeros(seq.even.n(1))
+    sy = _target_system(seq, B, load, a0, harmonic, shells, slips, kappa, mass_tol)
+    P, n_a = sy["P"], sy["n_a"]
+    b = jnp.concatenate(sy["rhs"])
+    z, info = newton_mr(sy["A"], P, b, jnp.zeros(b.size, a0.dtype), tol, maxiter, lambda r: jnp.sqrt(r @ P(r)))
+    rows, off = dict(F=potential_d(seq, sy["atom"], z[:n_a])), n_a
+    for (name, size), D_inv in zip(sy["blocks"][1:], sy["dinv"]):
+        zb = z[off:off + size]
+        rows[name] = zb @ jnp.linalg.solve(D_inv, zb)
+        off += size
+    return z, rows, jnp.asarray(info, dtype=jnp.int32)
+
+
+def _rows(sy, b):
+    """The blocks of ``b^T P b`` for the system ``sy`` of :func:`_target_system`, ``b`` its right-hand side."""
+    Pb, out, off = sy["P"](b), {}, 0
+    for name, size in sy["blocks"]:
+        out[name] = b[off:off + size] @ Pb[off:off + size]
+        off += size
+    return out
+
+
+def _target_system(seq, B, load, a_guess, harmonic, shells, slips, kappa, mass_tol):
+    """The system of :func:`target_direction` at ``B``: its operator ``A``, block-diagonal preconditioner ``P``, the
+    blocks of the right-hand side ``rhs``, the map ``velocity`` of the unknowns,
+    the slips' field change ``T``, the names and sizes of the blocks, the inverses ``dinv`` of the scalar blocks and
+    the spline ``atom``."""
     even = seq.even
     n_a = a_guess.size
     profiles = atom_profiles(seq, B)
@@ -412,16 +485,10 @@ def target_direction(seq, B, load, a_guess, harmonic=None, shells=None, slips=No
             out.append(D_inv @ z[off:off + D_inv.shape[0]])
             off += D_inv.shape[0]
         return jnp.concatenate(out)
-
-    def norm(r):
-        return jnp.sqrt(r @ P(r))
-    z0 = jnp.concatenate([a_guess, jnp.zeros(n - n_a, a_guess.dtype)])
-    z, info = newton_mr(A, P, jnp.concatenate(rhs), z0, tol, maxiter, norm)
-    c_h = z[n_a:n_a + n_h] if harmonic is not None else None
-    c = z[n_a + n_h:n_a + n_h + n_c] if shells is not None else None
-    d = z[n_a + n_h + n_c:] if slips is not None else None
-    dB_slip = T(d) if slips is not None else None
-    return velocity(z), z[:n_a], jnp.asarray(info, dtype=jnp.int32), c_h, c, d, dB_slip
+    names = [("F", n_a)] + [(k, m) for k, m, on in (("H", n_h, harmonic), ("S", n_c, shells), ("Y", n_d, slips))
+                            if on is not None]
+    return dict(A=A, P=P, rhs=rhs, velocity=velocity, T=T if slips is not None else None, n_a=n_a,
+                n_h=n_h, n_c=n_c, blocks=names, dinv=blocks, atom=atom)
 
 
 def _newton_system(seq, B, penalty, mass_tol):

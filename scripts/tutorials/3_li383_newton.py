@@ -40,7 +40,7 @@ class Options:
     geometry: Geometry = Geometry(path="data/wout_li383_low_res_reference.nc", resolution=(12, 16, 16),
                                   spline_degree=2)
     newton: Newton = Newton()
-    budget: Budget = Budget(steps=20, chunk=5, force_tol=0.0)
+    budget: Budget = Budget(steps=20, chunk=5, tol=0.0)
     """The step budget of the Newton run."""
     out: str = os.path.join(runs_root(), "tutorials", "3_li383_newton")
     """The directory of the Newton run."""

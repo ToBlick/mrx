@@ -31,12 +31,14 @@ import numpy as np
 
 from mrx.derham_sequence import DeRhamSequence
 from mrx.precision import DTYPE, inner, lift
+from mrx.relaxation.merit import STALL_FACTOR, merit, stalled
 from mrx.relaxation.newton import (NEWTON_MASS_SOLVE_TOL, NEWTON_MAXITER, NEWTON_PENALTY, NEWTON_TOL,
-                                   newton_direction, target_direction)
+                                   newton_direction, target_direction, target_rows)
 from mrx.relaxation.physics import (compute_divergence_norm, compute_helicity, current, electric_field,
                                    induction_field, resistive_step)
 from mrx.relaxation.shells import Shells
 from mrx.relaxation.twist import Slips
+from mrx.timings import compile_seconds
 
 
 def knot_spacing(seq: DeRhamSequence) -> np.ndarray:
@@ -118,7 +120,9 @@ class Direction(NamedTuple):
     is the work of the targets per unit ``dt``, ``int p* div u dV`` and the slips' ``d . g``, which ``slope`` then
     includes, ``dB_slip`` the slips' field change per unit ``dt`` (zero without slips) and ``slip`` the slips' ``d``
     (None without slips). Where the flows hold the harmonic field ``h``, ``F_h`` is the norm of the force's harmonic
-    part and ``c_h`` that of the harmonic part ``c h`` of ``u``."""
+    part and ``c_h`` that of the harmonic part ``c h`` of ``u``. ``rows`` are the blocks of the Newton system's
+    right-hand side's squared norm in its preconditioner (:func:`mrx.relaxation.newton.target_rows`), ``None`` for
+    gradient descent."""
     u: jnp.ndarray
     u_jk: jnp.ndarray
     Mu: jnp.ndarray
@@ -135,6 +139,7 @@ class Direction(NamedTuple):
     slip: jnp.ndarray = None
     F_h: jnp.ndarray = 0.0
     c_h: jnp.ndarray = 0.0
+    rows: dict = None
 
 
 #: The largest number of logical cells a substep of a step crosses.
@@ -142,12 +147,6 @@ CFL = 0.5
 #: The velocity smoothing scale in squared radial cells, ``mu = SMOOTHING_C h_r^2`` (:func:`radial_cell_sq`).
 #: It damps the shortest radial mode (two cells) by ``1 / (1 + SMOOTHING_C pi^2)`` on any mesh.
 SMOOTHING_C = 0.075
-
-
-#: The squared normalised force residual ``||F||^2 / ||grad(B^2/2)||^2`` below which a field is an equilibrium (the
-#: bar): :func:`relax` stops there once the outer loops have settled. Comparisons of meshes, starts and methods need no
-#: more (Tobias, 2026-11-18). The fixed-boundary runs of the paper spent most of their steps below it.
-FORCE_TOL = 1e-8
 
 
 class TimeStepper(eqx.Module):
@@ -270,14 +269,14 @@ class TimeStepper(eqx.Module):
         """The direction of the step at ``B``, every Krylov solve warm-started from ``w``."""
         seq = self.seq
         odd, even = seq.odd, seq.even
+        work, dB_slip, d, c_h, rows = 0.0, None, None, None, None
+        harmonic = self.harmonic_flows
         J, JxB_dual = self._lorentz(B, w.J)
         F, MF, a_F = self._force(JxB_dual, w.a_F)
-        work, dB_slip, d, c_h = 0.0, None, None, None
-        harmonic = self.harmonic_flows
         if self.newton and (harmonic is not None or self.shells is not None or self.slips is not None):
             # along the shells the gradient part of the load counts: the slope is <J x H, u> plus the targets' work
             # c . g_p and d . g, less the energy's own rate (B, T d) along the slips, not <F, u>
-            u, a, newton_it, c_h, c, d, dB_slip = target_direction(
+            u, a, newton_it, c_h, c, d, dB_slip, rows = target_direction(
                 seq, B, JxB_dual, w.a, harmonic, self.shells, self.slips, self.newton_penalty, self.newton_tol,
                 self.newton_maxiter, self.newton_mass_solve_tol)
             if self.shells is not None:
@@ -291,8 +290,8 @@ class TimeStepper(eqx.Module):
             # the Newton system and dt* see the force only through curl^T, which annihilates the gradient part
             # exactly, and the force has no harmonic part, so they take the unprojected load. F is formed for the
             # residual only.
-            u, a, newton_it = newton_direction(seq, B, JxB_dual, w.a, self.newton_penalty, self.newton_tol,
-                                               self.newton_maxiter, self.newton_mass_solve_tol)
+            u, a, newton_it, rows = newton_direction(seq, B, JxB_dual, w.a, self.newton_penalty, self.newton_tol,
+                                                     self.newton_maxiter, self.newton_mass_solve_tol)
         else:
             u, a, newton_it = self._smooth(F, a_F), a_F, jnp.int32(0)    # u the smoothed force
         Mu = even.M[2] @ u
@@ -306,7 +305,7 @@ class TimeStepper(eqx.Module):
             F_h = jnp.linalg.norm((harmonic @ JxB_dual) / jnp.sqrt(self.harmonic_norm_sq))
             c_h_norm = jnp.linalg.norm(c_h * jnp.sqrt(self.harmonic_norm_sq))
         return Direction(u, u_jk, Mu, F, MF, J, cfl_max, a, a_F, newton_it, slope,
-                         jnp.zeros_like(B) if dB_slip is None else dB_slip, work, d, F_h, c_h_norm)
+                         jnp.zeros_like(B) if dB_slip is None else dB_slip, work, d, F_h, c_h_norm, rows)
 
     def relaxation_step(self, state: State) -> tuple[jnp.ndarray, WarmStarts, dict]:
         """One step from ``state.B_n``. Returns ``(B_{n+1}, warm starts, scalars)``, where ``scalars`` holds what
@@ -316,7 +315,9 @@ class TimeStepper(eqx.Module):
         ``work`` (the targets' work over the step, ``dt int p* div u dV`` and ``dt d . g``), and with slips ``slip``,
         the slips ``dt d`` the step took. Where the Newton step has the harmonic flow as an unknown, ``F_h`` is the
         norm of the harmonic part of the force, a part of ``F``, and ``c_h`` the norm of the harmonic displacement
-        ``dt c h`` the step took.
+        ``dt c h`` the step took. A Newton step also gives ``merit``, the merit of ``B_n``
+        (:mod:`mrx.relaxation.merit`), and ``merit_<block>`` for each block of the Newton system (``F`` the force,
+        ``H`` the harmonic amplitudes, ``S`` the shells, ``Y`` the slips), its part of ``merit^2``.
 
         The substeps run in one loop whose first pass also sets the step: its increment ``curl Pi_1(u x H_n)`` gives
         ``dt`` and the number of substeps. So the mass solves of ``H`` and ``u x H`` are compiled once."""
@@ -356,6 +357,9 @@ class TimeStepper(eqx.Module):
             scalars["slip"] = dt * d.slip
         if self.newton and self.harmonic_flows is not None:
             scalars.update(F_h=d.F_h, c_h=dt * d.c_h)
+        if d.rows is not None:
+            m, shares = merit(d.rows, 0.5 * odd.l2_norm_sq(state.B_n, 2))
+            scalars.update(merit=m, **{f"merit_{k}": v for k, v in shares.items()})
         return B_new, warm, scalars
 
 
@@ -572,16 +576,18 @@ class RelaxResult(NamedTuple):
     """What :func:`relax` returns and hands to ``on_chunk``.
 
     ``steps`` is the number of steps done in this run, so ``it0 + steps`` is the current step number. ``stop``
-    is ``"converged"``, ``"steps"`` or ``"running"``. ``wall`` is the time in seconds spent in the steps themselves.
+    is ``"converged"``, ``"stalled"``, ``"steps"`` or ``"running"``. ``wall`` is the time in seconds spent in the steps themselves.
     ``trace`` holds the per-step values of :func:`_run_chunk` except ``v`` and ``Fu``, plus ``dE_ls`` (the
     energy change the line search predicts, ``-dt <F, u> (1 - dt / 2 dt_star)``) and ``cos`` (the cosine between
     force and velocity). With shells or slips the line search predicts ``dW``, not ``dE``: the magnetic energy alone may
     rise on a step that lowers ``W``. ``qoi`` holds the diagnostics of :func:`sample` once per chunk, the first
     entry being the start of the run. ``E0`` is the energy at the start. ``timing`` holds one entry per chunk:
     ``steps``, its first and last step, ``wall``, the seconds of its compiled steps (the first chunk's include their
-    compilation), and ``other``, the seconds spent outside the steps since the previous chunk's steps ended (or since
+    compilation), ``compile``, the part of ``wall`` that JAX spent compiling (:func:`mrx.timings.compile_seconds`),
+    and ``other``, the seconds spent outside the steps since the previous chunk's steps ended (or since
     the call, for the first chunk): the samples, ``on_chunk`` and ``rebuild``. A chunk runs as one compiled loop, so
-    no step has a time of its own.
+    no step has a time of its own. ``checks`` holds the merit (:func:`state_merit`) and its blocks at every chunk
+    boundary after the rebuild there, when ``tol`` is set.
     """
     state: State
     steps: int
@@ -592,10 +598,29 @@ class RelaxResult(NamedTuple):
     chunk: int
     E0: float
     timing: list
+    checks: list
+
+
+@eqx.filter_jit
+def _state_merit(ts, B):
+    _, load = ts._lorentz(B, None)
+    rows = target_rows(ts.seq, B, load, ts.harmonic_flows, ts.shells, ts.slips, ts.newton_penalty,
+                       ts.newton_mass_solve_tol)
+    return merit(rows, 0.5 * ts.seq.odd.l2_norm_sq(B, 2))
+
+
+def state_merit(ts: TimeStepper, B: jnp.ndarray) -> tuple[float, dict]:
+    """``(m, shares)``: the merit of the field ``B`` of a fixed boundary with the targets of the stepper ``ts`` (its
+    shells and slips), ``m^2 = r^T D^-1 r / E`` with ``r`` the right-hand side of the Newton system at ``B``, ``D^-1``
+    its preconditioner and ``E`` the field energy (:func:`mrx.relaxation.newton.target_rows`,
+    :mod:`mrx.relaxation.merit`), and each block's part of ``m^2``. Nothing is solved."""
+    m, shares = _state_merit(ts, B)
+    return float(m), {k: float(v) for k, v in shares.items()}
 
 
 def relax(state: State, ts: TimeStepper, steps: int, chunk: int = 500, it0: int = 0,
-          force_tol: float = 0.0,
+          tol: float = 0.0,
+          stall: int = 0,
           on_chunk: Optional[Callable[[RelaxResult], None]] = None,
           rebuild: Optional[Callable[[State, int], tuple[State, TimeStepper]]] = None,
           settled: Optional[Callable[[int], bool]] = None,
@@ -613,12 +638,15 @@ def relax(state: State, ts: TimeStepper, steps: int, chunk: int = 500, it0: int 
     a move of the mesh or a seed changes the state. A stepper with arrays of the same shapes does not recompile the
     chunk. The time of ``rebuild`` is not in the result's ``wall``.
 
-    The run stops (``"converged"``) at the first chunk boundary at which the squared normalised force residual of the
-    field, ``||F||^2 / ||grad(B^2/2)||^2`` (:func:`sample`), is below ``force_tol`` and the outer loops have settled:
-    ``settled(it)``, asked after the rebuild at that boundary, which measures the outer loops on the field, returns
-    ``True``. Without ``settled`` the force alone decides. Otherwise it stops after ``steps`` (``"steps"``).
-    ``force_tol = 0`` runs all ``steps``. A run that stops at a rebuild has handed that boundary to ``on_chunk``
-    already, with ``stop`` still ``"running"``.
+    The run stops (``"converged"``) at the first chunk boundary at which the merit of the field (:func:`state_merit`),
+    taken after the rebuild there with the targets the next chunk would run with, is below ``tol``, and ``settled(it)``,
+    asked then, returns ``True``: the caller's veto for a boundary at which the problem itself changed (a move of the
+    mesh, a seed, a stage of a continuation). The merit holds every row of the Newton system, the force's and the
+    targets', so an outer loop that still moves its target keeps it up. With ``stall`` it stops (``"stalled"``) at a
+    boundary that ``settled`` lets stop where the merits of the boundaries have stalled (:func:`mrx.relaxation.merit.
+    stalled` over the last ``stall`` boundaries): below ``MERIT_TOL`` and no longer falling towards a tighter ``tol``.
+    Otherwise the run stops after ``steps`` (``"steps"``). ``tol = 0`` runs all ``steps``. A run that stops at a rebuild has handed that boundary to
+    ``on_chunk`` already, with ``stop`` still ``"running"``.
     """
     if chunk < 1 or steps % chunk:
         raise ValueError("steps must be a positive multiple of chunk")
@@ -629,10 +657,24 @@ def relax(state: State, ts: TimeStepper, steps: int, chunk: int = 500, it0: int 
     trace: dict = {k: [] for k in ("dE_ls", "cos")}    # the per-step scalars are added at the first chunk
     qoi: dict = {}
     timing: list = []
+    checks: list = []
     wall = 0.0      # the seconds of the compiled steps
 
     def result(n_done, stop):
-        return RelaxResult(state, n_done, stop, wall, trace, qoi, chunk, E0, timing)
+        return RelaxResult(state, n_done, stop, wall, trace, qoi, chunk, E0, timing, checks)
+
+    def converged(it, veto):
+        """``"converged"`` if the merit of the field at the boundary ``it`` is below ``tol``, ``"stalled"`` if the
+        merits have stalled there, ``None`` otherwise or when ``veto`` does not let it stop."""
+        if not tol:
+            return None
+        m, shares = state_merit(ts, state.B_n)
+        checks.append(dict(step=it, merit=m, **shares))
+        if verbose:
+            print(f"  [merit] it {it}: {m:.3e} (" + ", ".join(f"{k} {v / m ** 2:.3f}" for k, v in shares.items())
+                  + " of its square)", flush=True)
+        end = "converged" if m < tol else ("stalled" if stalled([c["merit"] for c in checks], stall) else None)
+        return end if end is None or veto is None or veto(it) else None
 
     def record(it, scalars):
         for k, v in dict(it=it, wall=wall, **scalars).items():
@@ -651,16 +693,16 @@ def relax(state: State, ts: TimeStepper, steps: int, chunk: int = 500, it0: int 
         if n_done:
             if rebuild is not None:
                 state, ts = rebuild(state, it0 + n_done)
-            if scalars["resid"] < force_tol and (settled is None or settled(it0 + n_done)):
-                stop = "converged"
+            stop = converged(it0 + n_done, settled) or "running"
+            if stop != "running":
                 break
-        t_steps = time.perf_counter()
+        t_steps, e_steps = time.perf_counter(), time.time()
         state, ch = _run_chunk(ts, state, jnp.asarray(it0 + n_done), chunk)
         ch = {k: np.asarray(v) for k, v in ch.items()}
         t_done = time.perf_counter()
         wall += t_done - t_steps
         timing.append(dict(steps=[it0 + n_done + 1, it0 + n_done + chunk], wall=t_done - t_steps,
-                           other=t_steps - t_end))
+                           other=t_steps - t_end, compile=compile_seconds(e_steps, time.time())))
         t_out += t_steps - t_end
         t_end = t_done
         n_done += chunk
@@ -691,15 +733,16 @@ def relax(state: State, ts: TimeStepper, steps: int, chunk: int = 500, it0: int 
                   flush=True)
         if n_done == steps:
             # no rebuild follows the last chunk, so only a run without outer loops can converge here
-            stop = "converged" if scalars["resid"] < force_tol and settled is None else "steps"
+            stop = (converged(it, None) if rebuild is None else None) or "steps"
         if on_chunk is not None:
             on_chunk(result(n_done, stop))
         if stop != "running":
             break
     if verbose and stop == "converged":
-        print(f"  [converged] force residual {scalars['resid']:.3e} below {force_tol:.1e}"
-              + (" and the outer loops settled" if settled is not None else "") + f" at it={it0 + n_done}",
-              flush=True)
+        print(f"  [converged] merit {checks[-1]['merit']:.3e} below {tol:.1e} at it={it0 + n_done}", flush=True)
+    if verbose and stop == "stalled":
+        print(f"  [stalled] merit {checks[-1]['merit']:.3e}, best of the last {stall} checks not below "
+              f"{STALL_FACTOR:g} times the best before, at it={it0 + n_done}", flush=True)
 
     res = result(n_done, stop)
     if verbose:
