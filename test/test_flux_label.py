@@ -16,6 +16,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mrx.flux_label import ANISOTROPY, enclosed_flux_map, flux_label, label_condition, label_spline
+from mrx.nullspace import HARMONIC_TOL
 from mrx.precision import eps
 from mrx.relaxation.initial_conditions import vacuum_field
 from mrx.relaxation.shells import LABEL_TOL, label
@@ -78,8 +79,9 @@ def test_label_at_the_shells_tolerance(seq, b0):
 
 def test_mean_transform(eq, seq, b0):
     """The mean transform of :func:`mrx.flux_label.label_condition` is ``int_0^1 iota ds`` of the exact field within
-    :data:`MEAN_IOTA` on the projected field, the pole being its magnetic axis, and zero to round-off on the vacuum
-    of the domain, which has no poloidal component."""
+    :data:`MEAN_IOTA` on the projected field, the pole being its magnetic axis, and zero on the vacuum of the domain,
+    which has no poloidal component, to the tolerance of the solve of its harmonic form
+    (:data:`mrx.nullspace.HARMONIC_TOL` times the sequence's) plus round-off."""
     x, w = np.polynomial.legendre.leggauss(20)
     exact = float(np.sum(0.5 * w * eq.iota(0.5 * (x + 1.0))))
     iota = abs(label_condition(seq, seq.odd.evaluate_at_quadrature(b0, 2))[0])
@@ -87,4 +89,4 @@ def test_mean_transform(eq, seq, b0):
     err = abs(iota - exact) / exact
     print(f"\n  mean transform {iota:.6f} against {exact:.6f} ({err:.2e}), vacuum {iota_vac:.1e}")
     assert err < MEAN_IOTA
-    assert abs(iota_vac) < 1e3 * eps()
+    assert abs(iota_vac) < HARMONIC_TOL * seq.tol + 1e3 * eps()

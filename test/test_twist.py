@@ -13,6 +13,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mrx.flux_label import ANISOTROPY, label_condition, radius_flux
+from mrx.nullspace import HARMONIC_TOL
 from mrx.precision import eps
 from mrx.relaxation.initial_conditions import toroidal_flux, vacuum_field
 from mrx.relaxation.physics import compute_divergence_norm, compute_force
@@ -111,7 +112,8 @@ def test_current_start(seq):
     ``-(B_J, T_j)_M / Z``, are the target's within START_MOMENTS: the enclosed current of ``B_J`` is ``I*`` in the
     weak sense. ``J = sigma B`` is along the vacuum field, so ``B + eps B_J`` is force free to first order in ``eps``:
     doubling ``eps`` multiplies the force by 4 within 5 %. The vacuum has no poloidal component, so its mean transform
-    (:func:`mrx.flux_label.label_condition`) is zero to round-off, and with ``B_J`` it is not."""
+    (:func:`mrx.flux_label.label_condition`) is zero to the tolerance of the solve of the harmonic form
+    (:data:`mrx.nullspace.HARMONIC_TOL` times the sequence's) plus round-off, and with ``B_J`` it is not."""
     B = vacuum_field(seq, 1.0)
     iota_vac = label_condition(seq, seq.odd.evaluate_at_quadrature(B, 2))[0]
     s_q = radius_flux(seq, seq.odd.evaluate_at_quadrature(B, 2))
@@ -130,4 +132,4 @@ def test_current_start(seq):
     assert flux < 1e3 * eps()
     assert err < START_MOMENTS
     assert abs(F2 / F1 - 4.0) < 0.2
-    assert abs(iota_vac) < 1e3 * eps() < abs(iota_start)
+    assert abs(iota_vac) < HARMONIC_TOL * seq.tol + 1e3 * eps() < abs(iota_start)
