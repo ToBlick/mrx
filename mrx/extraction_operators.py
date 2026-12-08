@@ -361,13 +361,13 @@ def _core_vectors(T_r, p, order, m):
     theta = 2 * np.pi * (np.arange(m + 1) - (p - 1) / 2.0) / m
     K = order
 
-    def primal(l, cs):
-        return (np.cos if cs else np.sin)(l * theta[:m])
+    def primal(ell, cs):
+        return (np.cos if cs else np.sin)(ell * theta[:m])
 
-    def integral(l, cs):
-        if l == 0:
+    def integral(ell, cs):
+        if ell == 0:
             return np.ones(m)
-        anti = np.sin(l * theta) / l if cs else -np.cos(l * theta) / l
+        anti = np.sin(ell * theta) / ell if cs else -np.cos(ell * theta) / ell
         return np.diff(anti)
 
     def dr(c):
@@ -375,17 +375,17 @@ def _core_vectors(T_r, p, order, m):
         out[:K] = np.diff(c)
         return out
 
-    modes = [(n, l, cs) for n in range(K + 1) for l in range(n % 2, n + 1, 2) for cs in ((True, False) if l else (True,))]
+    modes = [(n, ell, cs) for n in range(K + 1) for ell in range(n % 2, n + 1, 2) for cs in ((True, False) if ell else (True,))]
     groups = ({}, {}, {})
-    for n, l, cs in modes:
-        S, Sd = primal(l, cs), np.roll(primal(l, cs), -1) - primal(l, cs)
-        groups[0].setdefault((l, cs), []).append(np.outer(C[n], S)[None])
+    for n, ell, cs in modes:
+        S, Sd = primal(ell, cs), np.roll(primal(ell, cs), -1) - primal(ell, cs)
+        groups[0].setdefault((ell, cs), []).append(np.outer(C[n], S)[None])
         if n > 0:      # the gradient: parity of the scalar
-            groups[1].setdefault((l, cs), []).append(np.stack([np.outer(dr(C[n]), S), np.outer(C[n], Sd)]))
+            groups[1].setdefault((ell, cs), []).append(np.stack([np.outer(dr(C[n]), S), np.outer(C[n], Sd)]))
         if n + 2 <= K:     # q r^2 dtheta and q r dr dtheta: the opposite parity
-            I = integral(l, cs)
-            groups[1].setdefault((l, not cs), []).append(np.stack([np.zeros((K + 1, m)), np.outer(C[n + 2], I)]))
-            groups[2].setdefault((l, not cs), []).append(np.outer(dr(C[n + 2]), I)[None])
+            I_th = integral(ell, cs)
+            groups[1].setdefault((ell, not cs), []).append(np.stack([np.zeros((K + 1, m)), np.outer(C[n + 2], I_th)]))
+            groups[2].setdefault((ell, not cs), []).append(np.outer(dr(C[n + 2]), I_th)[None])
     out = []
     for g in groups:
         blocks = []
