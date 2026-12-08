@@ -380,12 +380,13 @@ def _dense_symmetric_inverse(block, name):
     The axis blocks are an operator restricted to the axis rows and have no small eigenvalues: the
     smallest is 9e-6 to 4e-4 of the largest on li383 (32,44,20) to (80,104,40) and W7-X (32,64,36),
     (40,80,48) at p = 2 and 3 (2026-10-11). So nothing is cut off. A block whose smallest eigenvalue
-    is not above the round-off of its largest raises, with ``name`` in the message."""
+    is not above the round-off of its largest, machine epsilon times it (the eigensolver's backward error), raises,
+    with ``name`` in the message."""
     if block.size == 0:
         return block
     w, v = jnp.linalg.eigh(block)
     if not isinstance(w, jax.core.Tracer):
-        floor = eps(block.shape[0]) * float(w[-1])
+        floor = eps() * float(w[-1])
         if not float(w[0]) > floor:
             raise ValueError(f"the axis block of {name} is not positive definite: its eigenvalues span "
                              f"[{float(w[0]):.3e}, {float(w[-1]):.3e}]")
