@@ -213,7 +213,7 @@ class Pressure:
     label_check: bool = True
     """Stop a fresh run that needs the flux label (targets or a seed) when its start field's transform is too small for it: (iota a / R)^2 below 100 kperp (mrx.flux_label.label_condition), the vacuum of an axisymmetric domain for one. --pressure.no-label-check makes it a warning."""
     cells: Optional[int] = None
-    """The number of cells of the profile space, cubic splines in s with breakpoints uniform in sqrt(s), shared by the pressure (the shells), the current (the slips), the transform's loop and the fit of scripts/pressure_fit.py (mrx.relaxation.shells.profile_basis). Unset, half the mesh's radial cells (mrx.relaxation.shells.profile_cells)."""
+    """The number of cells of the profile space, cubic splines in s with breakpoints uniform in s, shared by the pressure (the shells), the current (the slips), the transform's loop and the fit of scripts/pressure_fit.py (mrx.relaxation.shells.profile_basis). Unset, a quarter of the mesh's radial cells, rounded up (mrx.relaxation.shells.profile_cells)."""
 
     def __post_init__(self):
         if self.beta is not None and self.scale != 1.0:

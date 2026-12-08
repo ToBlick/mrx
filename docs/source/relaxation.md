@@ -180,10 +180,11 @@ pressure (`mrx.relaxation.shells`, `mrx.relaxation.newton.target_direction`).
 The shells are the splines of the profile space, $s$ the flux label of the
 field. The profile space is its own, shared by the pressure and the current:
 cubic splines in $s$ on `--pressure.cells` cells whose breakpoints are
-uniform in $\sqrt{s}$, by default half the mesh's radial cells
-(`mrx.relaxation.shells.profile_cells`): every second radial knot $r_k$
-carried into the label by $s = r^2$, so every profile cell spans two
-radial cells and the space refines with the mesh. A spline in $s$ is smooth in space next to the
+uniform in $s$, by default a quarter of the mesh's radial cells, rounded up
+(`mrx.relaxation.shells.profile_cells`). Every profile cell then holds the
+same toroidal flux, the outermost spans about two radial cells, and the
+space refines with the mesh. Finer cells next to the axis, uniform in
+$\sqrt{s}$, hold too little of the field to control the transform there. A spline in $s$ is smooth in space next to the
 magnetic axis, where $s$ goes as the squared distance from it, so every
 profile is regular there. Each shell's volume change is carried by a
 gradient $\xi_k = \nabla \chi_k$ with $\nabla \cdot \xi_k = f_k$ and
@@ -234,13 +235,13 @@ example below).
         --geometry.graded --budget.steps 300 --pressure.target file --pressure.beta 0.01
 
 On this mesh, from the file's field at 4.28 %, the pressure's error against
-the target over 48 bins of $\sqrt{s}$ is 1.4e-2 after 20 Newton steps, 7.5e-3
-after 30, 1.3e-3 after 100 and 2.7e-3 after 300, with $C$ at 1.2e-3 of the
-target's maximum. `dW` is negative on every step (one H200, 10 minutes with
-the build of the operators, 2026-11-18). The 32 radial cells of this mesh
-resolve the 16 cells of the profile space only just: on (48,64,24) with both
-of the file's targets the error is 4.9e-4 after 200 steps, and 6.7e-4 and
-3.4e-4 with `--pressure.cells` 8 and 24.
+the target over 48 bins of $\sqrt{s}$ is 1.0e-2 after 20 Newton steps, 6.5e-3
+after 30, 2.3e-3 after 100 and 3.2e-3 after 300, with $C$ at 1.5e-3 of the
+target's maximum. `dW` is negative on every step (one H200, 11 minutes with
+the build of the operators, 2026-11-24). The profile space of this mesh has
+8 cells. On (48,64,24), with 12 cells, the error is 9.1e-4 after 200 steps.
+The earlier profile space, cells uniform in $\sqrt{s}$ and finer next to the
+axis, had 4.9e-4 there with 16 cells, 6.7e-4 with 8 and 3.4e-4 with 24.
 
 A VMEC input namelist gives its pressure profile, `PRES_SCALE` times the
 `PMASS_TYPE` profile of `AM` (or of `AM_AUX_S` and `AM_AUX_F`) in pascal, as

@@ -8,7 +8,7 @@ The velocity of a step is then
 
 with ``phi_k`` the splines of the profile space (:func:`profile_basis`) and ``s`` the flux label of the field
 (:mod:`mrx.flux_label`). The profile space: cubic B-splines in ``s`` on ``cells`` cells whose breakpoints are
-uniform in ``sqrt(s)``, half as many as the mesh's radial cells (:func:`profile_cells`), with the measure ``ds``. A spline in ``s`` is a smooth
+uniform in ``s``, a quarter as many as the mesh's radial cells (:func:`profile_cells`), with the measure ``ds``. A spline in ``s`` is a smooth
 function in space next to the magnetic axis, where ``s`` goes as the squared distance, so every profile of the space
 is regular there, ``p = p0 + p1 s + ...``. A spline in ``sqrt(s)`` would be a cone at the axis.
 
@@ -77,21 +77,26 @@ def label(seq, B, anisotropy, guess=None, tol=LABEL_TOL):
 
 
 def profile_cells(seq):
-    """The number of cells of the profile space on ``seq``: half its radial cells. The breakpoints
-    ``s_k = (k / cells)^2`` (:func:`profile_knots`) are then every second radial knot ``r_k`` carried into the label
-    by ``s = r^2``, the label of the nested-surface map a mesh is built from: every profile cell spans two radial
-    cells, and the profile space refines with the mesh. On W7-X standard (24,48,28) p = 2, 11 cells reach the
-    residual bar at step 59 as 16 did, with the traced transform's ripple next to the axis 4.1e-3 against 5.6e-3, and
-    (32,64,36) with 15 cells 3.1e-3 against 3.9e-3. Breakpoints uniform in ``s`` (16 cells) made the outermost cells
-    narrower than the radial cells and never reached the bar (2026-11-23)."""
-    return (seq.basis_0.Lambda[0].n - seq.p) // 2
+    """The number of cells of the profile space on ``seq``: a quarter of its radial cells, rounded up. The breakpoints
+    are uniform in ``s`` (:func:`profile_knots`), so every profile cell holds the same toroidal flux, and the outermost,
+    the narrowest in the radius, spans about two radial cells: ``Delta s = 1 / cells`` is ``Delta r = 1 / (2 cells)``
+    at ``r = 1``. The innermost spans ``r < 1 / sqrt(cells)``. The profile space refines with the mesh.
+
+    On shearedE (fixed boundary, the loop on the exact iota*), (24,32,24) p = 2: 6 such cells settle the loop's weak
+    residual at max_j |r_j| 4e-7 .. 9e-7 from step 100, where 11 cells uniform in ``sqrt(s)`` (half the radial cells)
+    wandered between 2e-5 and 2e-4, its largest moment always the innermost, a cell of ``s < 1 / 121`` inside the first
+    ring. (36,48,36): 9 cells 2e-7 .. 6e-7 against 17 cells in ``sqrt(s)`` 9e-6 .. 4e-4. Under a current target the
+    transform of the innermost cell missed iota* by 7 % at (24,32,24) and by 21 % at (36,48,36) on the ``sqrt(s)``
+    space, by 0.2 % on 6 cells uniform in ``s`` (2026-11-24). Uniform in ``s`` with 16 cells on W7-X standard
+    (24,48,28), outermost cells narrower than the radial cells, never reached the residual bar (2026-11-23)."""
+    return -(-(seq.basis_0.Lambda[0].n - seq.p) // 4)
 
 
 def profile_knots(n):
     """The knot vector of the ``n`` splines of the profile space: cubic, clamped, on ``n - 3`` cells of ``s`` with the
-    breakpoints ``s_k = (k / cells)^2``, uniform in ``sqrt(s)`` (:func:`profile_cells`). A float64 numpy array."""
+    breakpoints ``s_k = k / cells``, uniform in ``s`` (:func:`profile_cells`). A float64 numpy array."""
     cells = n - PROFILE_DEGREE
-    return knot_vector((np.arange(cells + 1) / cells) ** 2, PROFILE_DEGREE, False)
+    return knot_vector(np.arange(cells + 1) / cells, PROFILE_DEGREE, False)
 
 
 def profile_basis(n):
