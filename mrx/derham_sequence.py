@@ -150,7 +150,7 @@ class DeRhamSequence():
         self.theta_counts = None if theta_counts is None else tuple(int(m) for m in theta_counts)
         #: the polynomial degree of the axis functions
         self.axis_order = self.p if axis_order is None else int(axis_order)
-        #: the axis order of the installed map, that of the fields unless a checkpoint's map has another
+        # the axis order of the installed map, that of the fields unless a checkpoint's map has another
         self.map_axis_order = self.axis_order
         K = self.axis_order
         m_core = self.ns[1] if self.theta_counts is None else self.theta_counts[K + 1]
