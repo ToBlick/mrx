@@ -255,6 +255,27 @@ def gauss_newton_parts(seq, B, penalty=None, mass_tol=None):
     return change, change_t, parallel
 
 
+def gauss_newton_density(seq, B, penalty, mass_tol):
+    """``(change, density)``: ``change`` of :func:`gauss_newton_parts` and ``density(X, u_jk)``, the
+    contravariant-density components at the quadrature points of the vector field whose load against the 2-forms is
+    ``change_t(X) + parallel(u_jk)``. The two terms are formed there and loaded together, once."""
+    odd = seq.odd
+    B_jk = odd.evaluate_at_quadrature(B, 2)
+    tol = seq.tol if mass_tol is None else mass_tol
+    H_jk = induction_field(B, seq, tol)
+    Bsq_over_J2 = jnp.einsum('qi,qij,qj->q', B_jk, seq.metric_jkl, B_jk) / seq.jacobian_j ** 2
+    weight = jnp.repeat(penalty, int(seq.quad.shape[1]) * int(seq.quad.shape[2]))
+
+    def change(u_jk):
+        return odd.G[1] @ _mass_solve(odd, odd.cross_product_load_values(u_jk, H_jk, 1, 2, 1), 1, tol=tol)
+
+    def density(X, u_jk):
+        Y = _mass_solve(odd, odd.D[1].T @ X, 1, tol=tol)
+        s = jnp.einsum('qi,qij,qj->q', u_jk, seq.metric_jkl, B_jk) / seq.jacobian_j ** 2 / Bsq_over_J2
+        return jnp.cross(H_jk, odd.evaluate_at_quadrature(Y, 1), axis=1) + B_jk * (weight * s)[:, None]
+    return change, density
+
+
 def second_variation(seq, B, J=None, penalty=None, mass_tol=None):
     """The map ``u -> H u`` that applies the energy Hessian at ``B`` to a velocity 2-form ``u``.
 
@@ -269,12 +290,18 @@ def second_variation(seq, B, J=None, penalty=None, mass_tol=None):
     """
     # B, J and the intermediate forms live in the odd parity view, u and H u in the even one
     odd, even = seq.odd, seq.even
+    if J is None and penalty is not None:
+        # the field change and the penalty tested against the 2-forms in one load, not two
+        change, density = gauss_newton_density(seq, B, penalty, mass_tol)
+
+        def apply(u):
+            u_jk = even.evaluate_at_quadrature(u, 2)
+            return even.vector_load_values(density(change(u_jk), u_jk), 2, 2)
+        return apply
     change, change_t, parallel = gauss_newton_parts(seq, B, penalty, mass_tol)
     if J is None:
         def apply(u):
-            u_jk = even.evaluate_at_quadrature(u, 2)
-            Hu = change_t(change(u_jk))
-            return Hu if penalty is None else Hu + parallel(u_jk)
+            return change_t(change(even.evaluate_at_quadrature(u, 2)))
         return apply
 
     curl = odd.G[1]
