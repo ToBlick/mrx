@@ -45,8 +45,6 @@ class SequenceOperators(eqx.Module):
     laplacian_lumping: Optional[dict] = None
     # the preconditioners of the mass solves where they differ from the atoms (mrx.slab_mass for M_1, M_2)
     mass_model: Optional[dict] = None
-    # the preconditioners of the co-closed stiffness solves where they differ from those of L_k (mrx.multigrid)
-    stiffness: Optional[dict] = None
     # the harmonic k-forms as rows, shape (n_vectors, n_k)
     nullspaces: Optional[dict] = None
 
@@ -76,7 +74,7 @@ def init_nullspaces(seq, operators):
 
 def new_operators(seq) -> SequenceOperators:
     """An empty bundle for ``seq``, with no preconditioners and zero harmonic forms."""
-    return init_nullspaces(seq, SequenceOperators(mass_lumping={}, laplacian_lumping={}, mass_model={}, stiffness={},
+    return init_nullspaces(seq, SequenceOperators(mass_lumping={}, laplacian_lumping={}, mass_model={},
                                                   nullspaces={}))
 
 
@@ -119,24 +117,15 @@ def _harmonic(seq, k):
 #: and every ``M^{-1}`` inside an iteration either way.
 MASS_ATOMS = ("lumping", "slab")
 
-#: The Laplacian preconditioners :func:`assemble_preconditioners` can build: the metric-lumping atom for
-#: every degree, or in addition the geometric multigrid of ``S_2`` (:mod:`mrx.multigrid`) for the co-closed
-#: stiffness solves on the Dirichlet 2-forms.
-LAPLACIAN_ATOMS = ("lumping", "multigrid")
 
-
-def assemble_preconditioners(seq, operators, mass_atom="slab", laplacian_atom="lumping", degrees=(0, 1, 2, 3)):
+def assemble_preconditioners(seq, operators, mass_atom="slab", degrees=(0, 1, 2, 3)):
     """A copy of ``operators`` with the mass and Laplacian preconditioners of the Dirichlet and the
     free spaces of the form degrees ``degrees`` built for the installed geometry. ``mass_atom`` is one of
-    :data:`MASS_ATOMS` and ``laplacian_atom`` one of :data:`LAPLACIAN_ATOMS`. This needs at least two
-    radial elements (``n >= p + 2``)."""
+    :data:`MASS_ATOMS`. This needs at least two radial elements (``n >= p + 2``)."""
     from mrx.metric_lumping import MetricLumpingLaplacian, MetricLumpingMass   # imports this module
-    from mrx.multigrid import StiffnessMultigrid                                # imports this module
     from mrx.slab_mass import SlabMass                                          # imports this module
     if mass_atom not in MASS_ATOMS:
         raise ValueError(f"mass_atom must be one of {MASS_ATOMS}, not {mass_atom!r}")
-    if laplacian_atom not in LAPLACIAN_ATOMS:
-        raise ValueError(f"laplacian_atom must be one of {LAPLACIAN_ATOMS}, not {laplacian_atom!r}")
     views = [(k, view) for k in degrees for view in (seq.free, seq)]
     mass = dict(operators.mass_lumping)
     for k, view in views:
@@ -149,10 +138,7 @@ def assemble_preconditioners(seq, operators, mass_atom="slab", laplacian_atom="l
     laplacian = dict(operators.laplacian_lumping)
     for k, view in views:
         laplacian[(k, view.dirichlet)] = MetricLumpingLaplacian(view, operators, k)
-    operators = _replace(operators, "laplacian_lumping", laplacian)
-    stiffness = ({(2, True): StiffnessMultigrid(seq, operators, 2)} if laplacian_atom == "multigrid" and 2 in degrees
-                 else {})
-    return _replace(operators, "stiffness", stiffness)
+    return _replace(operators, "laplacian_lumping", laplacian)
 
 
 def _mass_core(seq, k: int):
@@ -350,8 +336,7 @@ def _pair_loop(seq, k, eps, split, b, guess, vs, guess_lower=None):
 
 def _stiffness_solve(seq, b, k: int, tol, guess=None):
     """``(x, info)`` with ``S_k x = b`` by conjugate gradients, harmonic forms removed, stopped on the residual in
-    :func:`dual_norm` at ``tol``. The preconditioner is that of ``L_k``, or the stiffness preconditioner where one
-    is built (the multigrid of :mod:`mrx.multigrid`).
+    :func:`dual_norm` at ``tol``. The preconditioner is that of ``L_k``.
 
     ``S_k`` is singular on the closed forms, so ``x`` is fixed only up to a closed form and only ``G_k x`` is
     determined. Conjugate gradients converge on the singular system only as far as ``b`` is consistent, in the
@@ -359,11 +344,9 @@ def _stiffness_solve(seq, b, k: int, tol, guess=None):
     left and then diverge, so the callers inside the Hodge split and the exact part make it consistent to below
     their tolerance (:func:`_gauge`, :func:`_hodge_split`).
     """
-    atom = _seq_atom(seq, "laplacian", k)
-    stiffness, key = seq.operators.stiffness, (int(k), seq.dirichlet)
     return solve_singular_cg(
         lambda v: _stiffness(seq, v, k), b, _harmonic(seq, k),
-        precond_matvec=(stiffness[key] if key in stiffness else atom).apply,
+        precond_matvec=_seq_atom(seq, "laplacian", k).apply,
         mass_matvec=lambda v: _mass(seq, v, k),
         x0=guess,
         tol=tol,

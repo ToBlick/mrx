@@ -48,8 +48,7 @@ times for a smooth one, growing like `1 / h`. So the solve for `a` runs in
 two legs. The first stops at a third of the tolerance in its own norm. The
 ratio between that norm and the norm in which the residual counts is read
 off its residual and sets the tolerance of a second solve of that residual.
-One pass of the split then meets the tolerance. The `S_2` multigrid serves
-the middle solve of `L_2`.
+One pass of the split then meets the tolerance.
 
 **Part solves.** The solution of `L_k x = b` is the sum of a co-exact and an exact form, and a right-hand
 side that has only one of them needs fewer solves. `seq.L[k].solve(b, part=...)` says which:
@@ -230,18 +229,6 @@ The mass polynomial of the Newton system needs an apply that is symmetric to
 round-off, which the float32 slab factors are not: with them the Hessian was
 symmetric only to 2.5e-5 (li383 graded (48,64,24), where its degree fell from 37
 to 9). The scalar masses keep the atom, which is already close to exact there.
-
-**Multigrid for S_2.** The stiffness of the 2-forms, `S_2 = G_2^T M_3 G_2`,
-sees the metric only through the scalar `1 / J` of the 3-form mass, so it
-has none of the skew that limits the atoms. A geometric V-cycle with one
-damped Jacobi step before and after the coarse correction solves it in
-about 10 iterations on every mesh measured (`StiffnessMultigrid`,
-`mrx/multigrid.py`). The levels are coarser sequences on the same map, and
-the transfers are the knot insertions of the coarse splines, exact on
-graded meshes. `seq.build_preconditioners(laplacian_atom="multigrid")` uses
-it for the co-closed `S_2` solves on the Dirichlet 2-forms. These are
-`seq.S[2].solve(b)`, both stiffness solves of the exact part of
-`L_3` and the middle solve of the Hodge split of `L_2`.
 
 **The apply.** The three vector components of a 1- or 2-form have slightly
 different grid sizes. The apply pads them to one common size and treats

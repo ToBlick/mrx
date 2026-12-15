@@ -73,7 +73,6 @@ Which solve uses which method and preconditioner: the table in `concepts/precond
   `ReducedAtom(atom, X)` for the parity views. The axis block is probed in batches of `PROBE_BATCH` (default 8,
   `MRX_PROBE_BATCH`).
 - `mrx/slab_mass.py`: `SlabMass`, the preconditioner of `M_1`, `M_2` (`mass_atom="slab"`, `"lumping"` keeps the atom).
-- `mrx/multigrid.py`: `StiffnessMultigrid`, opt-in by `laplacian_atom="multigrid"`.
 - Every solve: warm start `guess`, `return_info=True` gives the signed count, the outer loop is
   `mrx.solvers.refine`, up to `MAX_PASSES = 6` passes.
 

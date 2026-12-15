@@ -67,8 +67,7 @@ ZETAS = ("axis-normal", "phi", "harmonic")
 
 
 def build_sequence(geometry, ns, p, maxiter=10_000, tol=None, nfp=None, knots=None,
-                   symmetry="stellarator", graded=False, mass_atom="slab", laplacian_atom="lumping",
-                   quad_points=None, map_theta=None, zeta="axis-normal", axis_order=None):
+                   symmetry="stellarator", graded=False, mass_atom="slab", quad_points=None, map_theta=None, zeta="axis-normal", axis_order=None):
     """Build the de Rham sequence of the geometry file ``geometry`` and return it.
 
     The sequence has its map installed and its preconditioners built (``seq.operators``). The
@@ -106,8 +105,6 @@ def build_sequence(geometry, ns, p, maxiter=10_000, tol=None, nfp=None, knots=No
             ``n_theta``. A map on a graded space would change its theta content where the count changes, and the
             step in its metric puts a current sheet into a smooth field. The spectrum of the operators is set
             by the field spaces, not by the map.
-        laplacian_atom: the atoms alone, or with the multigrid of the co-closed 2-form solves, one of
-            :data:`mrx.operators.LAPLACIAN_ATOMS`.
         zeta: the toroidal coordinate. ``"axis-normal"``: the surfaces ``zeta = const`` are the planes normal to the
             axis of the file's map, in the frame of that axis, each point slid along its surface ``r = const``
             (:func:`mrx.relaxation.mesh_motion.axis_normal_map`). The record of the cut is ``seq.equilibrium
@@ -178,7 +175,7 @@ def build_sequence(geometry, ns, p, maxiter=10_000, tol=None, nfp=None, knots=No
         from mrx.relaxation.mesh_motion import harmonic_build   # imports this module
         seq.build_preconditioners(degrees=(0,))
         harmonic_build(seq)
-    seq.build_preconditioners(mass_atom, laplacian_atom)
+    seq.build_preconditioners(mass_atom)
     print(f"[geom] sequence {seq.ns} p={p} built in {time.perf_counter() - t0:.0f} s", flush=True)
     return seq
 

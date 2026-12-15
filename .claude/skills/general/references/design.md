@@ -54,9 +54,6 @@ listed there is reopened only with new measurements.
   shaped sections, which the atom loses. Condition number about 3.5 against about 45 for the atom, cut to a theta
   band (`THETA_HALF_WIDTH = 4`) so its memory grows like the DoFs (`concepts/preconditioning.md` 2,
   `docs/research/preconditioners.md` 4).
-- **Multigrid for the co-closed `S_2`**, opt-in (`laplacian_atom="multigrid"`). `S_2` sees the metric only through
-  `1 / J`, and a V-cycle solves it in about 11 iterations on every mesh measured (`concepts/preconditioning.md` 2,
-  `docs/research/preconditioners.md` 3).
 - **Hodge split for `L_1`, `L_2`**: three SPD solves on the stiffnesses instead of a saddle-point system. Each inner
   tolerance follows from how its residual counts in the posed residual, so one pass meets the tolerance
   (`concepts/preconditioning.md` 1).

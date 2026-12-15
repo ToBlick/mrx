@@ -61,6 +61,7 @@ Level blocks -> strips with band-wise profiles, its / ms:
 - As the preconditioner of the hat operator L^_2 it failed: (12,20,12) 226 -> 1613 its graded, 215 -> 3302
   uniform.
 - Study: `outputs/multipatch/graded/multigrid/NOTES.md`.
+- Never on by default. Removed from main 2026-12-15, kept on the branch `multigrid`.
 
 ## 4. Slab mass model for M_1, M_2 (2026-10-16 .. 18)
 
