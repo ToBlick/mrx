@@ -164,7 +164,7 @@ def _raw_incidence(seq, k: int):
 
 def _grad(seq, v, k: int, transpose: bool = False):
     """``G_k v``, the exterior derivative of the ``k``-form ``v``, or ``G_k^T v`` if ``transpose``."""
-    g = (seq.g0_grad, seq.g1_curl, seq.g2_div)[k][seq.dirichlet]
+    g = seq.polar_derivative[(k, seq.dirichlet)]
     return (g.T if transpose else g) @ v
 
 

@@ -11,8 +11,8 @@ Where things are and what they are called. How they work and why is in `design.m
   `Pushforward(f, Phi, k)`. A DoF vector is the concatenation of components, each C-order raveled.
 - `mrx/quadrature.py`: Gauss rules, `quad_points` overrides the default count. Flat points are **r-major**
   (`seq.quad.shape = (nr, nt, nz)`).
-- `mrx/incidence.py`: the exterior derivative `G_k` (entries -1/0/+1), plus the polar stencils `seq.g0_grad`,
-  `seq.g1_curl`, `seq.g2_div`.
+- `mrx/incidence.py`: the exterior derivative `G_k` (entries -1/0/+1), plus the polar stencils
+  `seq.polar_derivative[(k, dirichlet)]`.
 - `mrx/operators.py`: operator objects indexed by degree, applied with `@`:
   `seq.M[k]` (mass, `.solve`, `.precondition`), `seq.G[k]` (strong derivative), `seq.D[k] = M_{k+1} G_k`
   (weak), `seq.S[k]` (stiffness, `.solve` for co-closed right-hand sides), `seq.L[k]` (Hodge Laplacian,

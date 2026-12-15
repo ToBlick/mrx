@@ -207,9 +207,9 @@ class DeRhamSequence():
 
         #: grad, curl, div on the raw tensor-product coefficients (:mod:`mrx.incidence`)
         self.incidence = tuple(build_matrixfree_incidence(self, k) for k in range(3))
-        # grad, curl and div on the extracted DoFs of the free (False) and Dirichlet (True) spaces
-        self.g0_grad, self.g1_curl, self.g2_div = ({d: build_polar_derivative(self, k, d) for d in (False, True)}
-                                                   for k in range(3))
+        #: grad, curl and div (k = 0, 1, 2) on the extracted DoFs of the free and the Dirichlet spaces, per
+        #: ``(k, dirichlet)``
+        self.polar_derivative = {(k, d): build_polar_derivative(self, k, d) for k in range(3) for d in (False, True)}
         self.mass_plan = {k: mass_plan(self, k) for k in range(4)}
         self.projection_plan = {pair: projection_plan(self, *pair)
                                 for pair in ((1, 2), (2, 1), (0, 3), (3, 0))}
@@ -443,9 +443,8 @@ class DeRhamSequence():
         for key in self.extraction:
             view.extraction[key], view.reduction[key], view.core[key] = parity_extraction(self, *key, s)
         X = view.reduction
-        view.g0_grad = {d: reduce_operator(X[(1, d)], g, X[(0, d)]) for d, g in self.g0_grad.items()}
-        view.g1_curl = {d: reduce_operator(X[(2, d)], g, X[(1, d)]) for d, g in self.g1_curl.items()}
-        view.g2_div = {d: reduce_operator(X[(3, d)], g, X[(2, d)]) for d, g in self.g2_div.items()}
+        view.polar_derivative = {(k, d): reduce_operator(X[(k + 1, d)], g, X[(k, d)])
+                                 for (k, d), g in self.polar_derivative.items()}
         view._dirichlet_dofs = {
             k: jnp.asarray(reduced_dirichlet_dofs(X[(k, False)], X[(k, True)], np.asarray(index)))
             for k, index in self._dirichlet_dofs.items()}
