@@ -140,7 +140,7 @@ def main(cfg, fit=None):
     from mrx.relaxation.twist import (AT_TARGET, build_slips, current_error, current_on_label, current_start,
                                       iota_newton, iota_residual, load_current_target, load_iota_target,
                                       project_iota_target, spline_centres)
-    from mrx.flux_label import ANISOTROPY, label_check, radius_flux
+    from mrx.flux_label import label_check, radius_flux
     from mrx.timings import compile_seconds, since, timed
 
     g, d, n, b, dr = cfg.geometry, cfg.descent, cfg.newton, cfg.budget, cfg.drive
@@ -266,7 +266,7 @@ def main(cfg, fit=None):
     if cfg.iota or cfg.seed:
         t1 = time.perf_counter()
         with timed(timings["setup"], "label"):
-            _, T_label, info = label(seq, state.B_n, ANISOTROPY)
+            _, T_label, info = label(seq, state.B_n, pr.anisotropy, tol=pr.label_tol)
         print(f"[label] flux label of the start field: CG {int(info)}, {time.perf_counter() - t1:.1f}s", flush=True)
     if cfg.seed and not cfg.iota:
         B_seeded, rows = energy_seed(seq, state.B_n, iotas=cfg.seed.iotas, amplitudes=cfg.seed.amplitudes,
