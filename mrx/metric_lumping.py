@@ -33,6 +33,7 @@ metric averages of the Laplacian are then taken per level.
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import os
 
 import numpy as np
@@ -382,28 +383,22 @@ def _tensor_blocks(seq, k):
     p = form.Lambda[1].p
     core = np.asarray(seq.core_rows(k))
     blocks = []
-    for c, a, m, derivative, first, nz in ring_layout(form, seq.dirichlet, seq.theta_counts, seq.axis_order):
-        if blocks and blocks[-1][0] == c and blocks[-1][3][1] == m:
-            _, _, (r0, nr), _, R = blocks.pop()
-        else:
-            r0, nr, R = a, 0, prolongation(m, form.shape[c][1], p, derivative)
-            first0 = first
-        nr += 1
-        rows = first0 + np.arange(nr * m * nz)
-        blocks.append((c, rows, (r0, nr), (nr, m, nz), R))
+    records = ring_layout(form, seq.dirichlet, seq.theta_counts, seq.axis_order)
+    # the consecutive rings of one component with one theta count form a block
+    for (c, m), group in itertools.groupby(records, key=lambda record: (record[0], record[2])):
+        group = list(group)
+        _, r0, _, derivative, first, nz = group[0]
+        nr = len(group)
+        blocks.append((c, first + np.arange(nr * m * nz), (r0, nr), (nr, m, nz),
+                       prolongation(m, form.shape[c][1], p, derivative)))
     return core, blocks
 
 
 def _by_component(raw_blocks):
     """The blocks of :func:`_tensor_blocks` grouped by vector component, as ``[(c, [b, ...]), ...]`` in block
     order. The blocks of one component are consecutive and ordered outward."""
-    groups = []
-    for b, block in enumerate(raw_blocks):
-        if groups and groups[-1][0] == block[0]:
-            groups[-1][1].append(b)
-        else:
-            groups.append((block[0], [b]))
-    return groups
+    return [(c, [b for b, _ in group])
+            for c, group in itertools.groupby(enumerate(raw_blocks), key=lambda item: item[1][0])]
 
 
 def _radial_bandwidth(seq, k, c):
