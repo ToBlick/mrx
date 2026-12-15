@@ -302,7 +302,8 @@ def main(cfg, fit=None):
             # The heat step removes the current sheets of B* on rational surfaces. If kept, they would make the start a fixed point.
             B_star = resistive_step(B_star, seq, dr.reference_smoothing * h_r_sq)[0]
         if dr.chain is not None:
-            B_star, results["drive"] = energy_seed(seq, B_star, iotas=(dr.chain,), amplitudes=(dr.eps,))
+            T_star = label(seq, B_star, pr.anisotropy, tol=pr.label_tol)[1]
+            B_star, results["drive"] = energy_seed(seq, B_star, iotas=(dr.chain,), amplitudes=(dr.eps,), T=T_star)
         ts = ts.with_reference(B_star)
         print(f"[drive] eps {dr.resistivity:g} h_r^2 = {ts.resistivity:.3e} per step, B* smoothed by "
               f"{dr.reference_smoothing:g} h_r^2, ||B - B*|| / ||B|| = "
