@@ -50,7 +50,7 @@ listed there is reopened only with new measurements.
   diagonalisation, plus the probed polar core. One apply is a few small dense products, and the storage grows like
   the DoFs (`concepts/preconditioning.md` 2). `PRODUCTION_BC_SCALE = 3.0` for every geometry: the count is
   insensitive over about [2, 8] (`docs/research/preconditioners.md` 6).
-- **The slab model preconditions `M_1`, `M_2`** (`mass_atom="slab"`). It keeps the radial-poloidal coupling of
+- **The slab model preconditions `M_1`, `M_2`**. It keeps the radial-poloidal coupling of
   shaped sections, which the atom loses. Condition number about 3.5 against about 45 for the atom, cut to a theta
   band (`THETA_HALF_WIDTH = 4`) so its memory grows like the DoFs (`concepts/preconditioning.md` 2,
   `docs/research/preconditioners.md` 4).

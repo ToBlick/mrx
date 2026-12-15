@@ -67,7 +67,8 @@ ZETAS = ("axis-normal", "phi", "harmonic")
 
 
 def build_sequence(geometry, ns, p, maxiter=10_000, tol=None, nfp=None, knots=None,
-                   symmetry="stellarator", graded=False, mass_atom="slab", quad_points=None, map_theta=None, zeta="axis-normal", axis_order=None):
+                   symmetry="stellarator", graded=False, quad_points=None, map_theta=None, zeta="axis-normal",
+                   axis_order=None):
     """Build the de Rham sequence of the geometry file ``geometry`` and return it.
 
     The sequence has its map installed and its preconditioners built (``seq.operators``). The
@@ -91,8 +92,6 @@ def build_sequence(geometry, ns, p, maxiter=10_000, tol=None, nfp=None, knots=No
         symmetry: one of :data:`SYMMETRIES`, stored as ``seq.symmetry`` next to ``seq.nfp``. The
             half-period quadrature is only used with uniform angular knots. ``"none"`` needs ``nfp = 1``
             (see :class:`~mrx.derham_sequence.DeRhamSequence`).
-        mass_atom: the mass preconditioner of ``k = 1, 2``, one of :data:`mrx.operators.MASS_ATOMS`
-            (see :meth:`~mrx.derham_sequence.DeRhamSequence.build_preconditioners`).
         graded: give each radial ring of the fields its own theta resolution, fewer cells near the axis
             (:func:`mrx.extraction_operators.graded_theta_counts`). Needs uniform theta knots.
         axis_order: the polynomial degree of the axis functions of the fields
@@ -175,7 +174,7 @@ def build_sequence(geometry, ns, p, maxiter=10_000, tol=None, nfp=None, knots=No
         from mrx.relaxation.mesh_motion import harmonic_build   # imports this module
         seq.build_preconditioners(degrees=(0,))
         harmonic_build(seq)
-    seq.build_preconditioners(mass_atom)
+    seq.build_preconditioners()
     print(f"[geom] sequence {seq.ns} p={p} built in {time.perf_counter() - t0:.0f} s", flush=True)
     return seq
 

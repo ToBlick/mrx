@@ -29,8 +29,8 @@ columns: a fixed number per degree of freedom (``n^3``, about 270 on li383 (48,6
 number of the full factor. The build never holds the dense factor either. The probe keeps the mass on its own theta
 band, and the factor is computed one radial block at a time and cut to the band before the next block, so the memory
 of the build also grows like the number of degrees of freedom.
-It preconditions the mass solves of ``k = 1, 2`` by default (``mass_atom="slab"`` in
-:meth:`mrx.derham_sequence.DeRhamSequence.build_preconditioners`). The atom stays the norm of the solves, every
+It preconditions the mass solves of ``k = 1, 2``
+(:meth:`mrx.derham_sequence.DeRhamSequence.build_preconditioners`). The atom stays the norm of the solves, every
 ``M^{-1}`` inside an iteration and ``seq.M[k].precondition``, whose users need a symmetric apply. The scalar
 masses keep the atom, which is already close to exact there.
 """
@@ -401,8 +401,7 @@ class SlabMass:
     """Approximate inverse of the mass matrix ``M_k``, ``k = 1, 2``, on the space of ``seq``, by the
     zeta-slab model (see the module docstring).
 
-    Built by ``DeRhamSequence.build_preconditioners()`` (``mass_atom="slab"``, the default) for the installed
-    geometry.
+    Built by ``DeRhamSequence.build_preconditioners()`` for the installed geometry.
     Apply it with :meth:`apply`. Needs at least ``p`` rings per radial block (it uses exactly ``p``).
     """
 

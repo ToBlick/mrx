@@ -111,30 +111,22 @@ def _harmonic(seq, k):
     return seq._require_operators().nullspaces[(int(k), seq.dirichlet)]
 
 
-#: The preconditioners of the mass solves :func:`assemble_preconditioners` can build: the metric-lumping atom for
-#: every degree, or the zeta-slab model (:mod:`mrx.slab_mass`) for ``k = 1, 2`` and the atom for ``k = 0, 3`` (the
-#: default). A mass solve stops in the norm of its own preconditioner. The atoms stay the norms of the other solves
-#: and every ``M^{-1}`` inside an iteration either way.
-MASS_ATOMS = ("lumping", "slab")
-
-
-def assemble_preconditioners(seq, operators, mass_atom="slab", degrees=(0, 1, 2, 3)):
+def assemble_preconditioners(seq, operators, degrees=(0, 1, 2, 3)):
     """A copy of ``operators`` with the mass and Laplacian preconditioners of the Dirichlet and the
-    free spaces of the form degrees ``degrees`` built for the installed geometry. ``mass_atom`` is one of
-    :data:`MASS_ATOMS`. This needs at least two radial elements (``n >= p + 2``)."""
+    free spaces of the form degrees ``degrees`` built for the installed geometry: the metric-lumping atoms of every
+    degree, and the zeta-slab model (:mod:`mrx.slab_mass`) for the mass solves of ``k = 1, 2``. A mass solve stops in
+    the norm of its own preconditioner. The atoms stay the norms of the other solves and every ``M^{-1}`` inside an
+    iteration. This needs at least two radial elements (``n >= p + 2``)."""
     from mrx.metric_lumping import MetricLumpingLaplacian, MetricLumpingMass   # imports this module
     from mrx.slab_mass import SlabMass                                          # imports this module
-    if mass_atom not in MASS_ATOMS:
-        raise ValueError(f"mass_atom must be one of {MASS_ATOMS}, not {mass_atom!r}")
     views = [(k, view) for k in degrees for view in (seq.free, seq)]
     mass = dict(operators.mass_lumping)
     for k, view in views:
         mass[(k, view.dirichlet)] = MetricLumpingMass(view, k)
     # the Laplacian preconditioners are built using the mass atoms
     operators = _replace(operators, "mass_lumping", mass)
-    if mass_atom == "slab":
-        operators = _replace(operators, "mass_model", {(k, view.dirichlet): SlabMass(view, operators, k)
-                                                       for k, view in views if k in (1, 2)})
+    operators = _replace(operators, "mass_model", {(k, view.dirichlet): SlabMass(view, operators, k)
+                                                   for k, view in views if k in (1, 2)})
     laplacian = dict(operators.laplacian_lumping)
     for k, view in views:
         laplacian[(k, view.dirichlet)] = MetricLumpingLaplacian(view, operators, k)

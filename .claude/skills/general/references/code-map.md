@@ -72,7 +72,7 @@ Which solve uses which method and preconditioner: the table in `concepts/precond
   `STIFFNESS_PROFILE_EXPONENT`). Applied as one batch over the components (`_Batched`, `_apply_batched`).
   `ReducedAtom(atom, X)` for the parity views. The axis block is probed in batches of `PROBE_BATCH` (default 8,
   `MRX_PROBE_BATCH`).
-- `mrx/slab_mass.py`: `SlabMass`, the preconditioner of `M_1`, `M_2` (`mass_atom="slab"`, `"lumping"` keeps the atom).
+- `mrx/slab_mass.py`: `SlabMass`, the preconditioner of `M_1`, `M_2`.
 - Every solve: warm start `guess`, `return_info=True` gives the signed count, the outer loop is
   `mrx.solvers.refine`, up to `MAX_PASSES = 6` passes.
 

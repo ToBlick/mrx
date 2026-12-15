@@ -220,8 +220,7 @@ more than the atom. The build never forms the full factor either. The probe
 keeps the mass on its own theta band. The factor is computed one group of
 rings at a time and cut to the band before the next group, so the memory of
 the build also grows only like the number of degrees of freedom.
-It is the preconditioner of the mass solves of `k = 1, 2` by default
-(`mass_atom="slab"`, `"lumping"` keeps the atom). A mass solve stops in the
+It is the preconditioner of the mass solves of `k = 1, 2`. A mass solve stops in the
 norm of its own preconditioner, the slab's for `k = 1, 2`. The atom stays the
 norm of the other solves, every `M^{-1}` inside an iteration, and
 `seq.M[k].precondition`.
