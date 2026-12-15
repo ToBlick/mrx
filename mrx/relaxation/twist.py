@@ -62,7 +62,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mrx.flux_label import ANISOTROPY, enclosed_flux
+from mrx.flux_label import ANISOTROPY, derivative_gram_inverse, enclosed_flux
 from mrx.operators import _mass, _mass_model
 from mrx.precision import DTYPE, to_working
 from mrx.relaxation.initial_conditions import toroidal_flux
@@ -106,16 +106,16 @@ def _axis_angle_gradient(seq, B):
 
 
 def _spline_space(n_mu, points):
-    """``(d, x, w, M)``: the ``n_mu`` derivative splines ``M_j`` of the profile space (:func:`_derivatives`), a
-    Gauss-Legendre rule of ``points`` points on every cell of their knots (nodes ``x``, weights ``w``) and the table
-    ``M`` ``(n_mu, len(x))`` of the ``M_j`` there."""
+    """``(x, w, M)``: a Gauss-Legendre rule of ``points`` points on every cell of the knots of the ``n_mu`` derivative
+    splines ``M_j`` of the profile space (:func:`_derivatives`), nodes ``x`` and weights ``w``, and the table ``M``
+    ``(n_mu, len(x))`` of the ``M_j`` there."""
     d = _derivatives(n_mu)
     knots = np.unique(np.asarray(d.T, dtype=np.float64))
     g, wg = np.polynomial.legendre.leggauss(points)
     h = np.diff(knots)
     x = (knots[:-1, None] + 0.5 * h[:, None] * (g[None, :] + 1.0)).ravel()
     w = (0.5 * h[:, None] * wg[None, :]).ravel()
-    return d, x, w, np.asarray(basis_table(d, jnp.asarray(x)), dtype=np.float64)
+    return x, w, np.asarray(basis_table(d, jnp.asarray(x)), dtype=np.float64)
 
 
 def _spline(d, c):
@@ -128,10 +128,9 @@ def _spline(d, c):
 
 def _l2_projection(n_mu, moments):
     """The L2 projection in ``s`` onto the span of the ``n_mu`` splines ``M_j`` of the function with the moments
-    ``int M_j f ds`` (:func:`_spline`). The Gram matrix ``int M_i M_j ds`` is exact by Gauss-Legendre with
-    ``p + 1`` points per cell."""
-    d, _, w, M = _spline_space(n_mu, PROFILE_DEGREE)
-    return _spline(d, np.linalg.solve((M * w) @ M.T, np.asarray(moments, dtype=np.float64)))
+    ``int M_j f ds`` (:func:`_spline`), by the inverse of their Gram matrix
+    (:func:`mrx.flux_label.derivative_gram_inverse`, the profile space has ``n_mu - 2`` cells)."""
+    return _spline(_derivatives(n_mu), derivative_gram_inverse(n_mu - 2) @ np.asarray(moments, dtype=np.float64))
 
 
 def iota_fit(seq, B, s_q):
@@ -159,7 +158,7 @@ def project_iota_target(target, n_mu):
     discrete L2 norm of the points, with no interpolant between them. The loop's residual then has the target in the
     space of the measured transform, so it can vanish wherever the slips reach it."""
     if callable(target):
-        _, x, w, M = _spline_space(n_mu, TARGET_POINTS)
+        x, w, M = _spline_space(n_mu, TARGET_POINTS)
         return _l2_projection(n_mu, M @ (w * np.asarray(target(x), dtype=np.float64)))
     s, iota = (np.asarray(v, dtype=np.float64) for v in target)
     d = _derivatives(n_mu)

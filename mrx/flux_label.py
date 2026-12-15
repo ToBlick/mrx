@@ -215,14 +215,15 @@ def _flux_spline(seq, T_q, a, b, B_jk):
     f = seq.quad.w * jnp.asarray(B_jk)[:, 2]
     values, indices = jax.vmap(d.evaluate_local)((T_q - a) / (b - a))
     m = -jnp.zeros(d.n, f.dtype).at[indices].add(values * f[:, None]) / jnp.sum(f)
-    slope = jnp.asarray(_gram_inverse(nc), dtype=f.dtype) @ m
+    slope = jnp.asarray(derivative_gram_inverse(nc), dtype=f.dtype) @ m
     return -jnp.concatenate([jnp.cumsum(slope[::-1])[::-1], jnp.zeros(1, f.dtype)])
 
 
 @functools.cache
-def _gram_inverse(cells):
-    """The inverse of the Gram matrix of the derivative splines of the clamped cubic splines on ``cells`` uniform
-    cells of ``[0, 1]`` (quadratic, unit integral), by three Gauss points per cell, float64."""
+def derivative_gram_inverse(cells):
+    """The inverse of the Gram matrix ``int M_i M_j du`` of the derivative splines ``M_j`` of the clamped cubic splines
+    on ``cells`` uniform cells of ``[0, 1]`` (quadratic, unit integral), exact by three Gauss points per cell, float64.
+    The label's spline and the profile space (:func:`mrx.relaxation.shells.profile_basis`) are such splines."""
     x, w = np.polynomial.legendre.leggauss(3)
     edges = np.linspace(0.0, 1.0, cells + 1)
     xq = (0.5 * (edges[1:] - edges[:-1])[:, None] * (x + 1.0) + edges[:-1, None]).ravel()

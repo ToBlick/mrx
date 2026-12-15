@@ -100,17 +100,16 @@ def profile_cells(seq):
 
 
 def profile_knots(n):
-    """The knot vector of the ``n`` splines of the profile space: cubic, clamped, on ``n - 3`` cells of ``s`` with the
-    breakpoints ``s_k = k / cells``, uniform in ``s`` (:func:`profile_cells`). A float64 numpy array."""
-    cells = n - PROFILE_DEGREE
-    return knot_vector(np.arange(cells + 1) / cells, PROFILE_DEGREE, False)
+    """The knot vector of the ``n`` splines of the profile space: cubic, clamped, on ``n - 3`` cells of ``s`` with
+    uniform breakpoints (:func:`profile_cells`), the knots of :func:`profile_basis`. A float64 numpy array."""
+    return knot_vector(np.linspace(0.0, 1.0, n - PROFILE_DEGREE + 1), PROFILE_DEGREE, False)
 
 
 def profile_basis(n):
-    """The ``n`` splines of the profile space in ``s`` (:func:`profile_knots`). They sum to one. Every profile of the
-    pressure, every shell and every slip of the current is a combination of them, so the controls are functions of the
-    flux label alone, the same on every mesh. ``n`` is the number of cells plus three."""
-    return SplineBasis(n, PROFILE_DEGREE, "clamped", jnp.asarray(profile_knots(n)))
+    """The ``n`` splines of the profile space in ``s``, the clamped cubic splines on ``n - 3`` uniform cells
+    (:func:`profile_knots`). They sum to one. Every profile of the pressure, every shell and every slip of the current
+    is a combination of them, so the controls are functions of the flux label alone, the same on every mesh."""
+    return SplineBasis(n, PROFILE_DEGREE, "clamped")
 
 
 def shell_table(n, s_q):
