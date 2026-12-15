@@ -312,21 +312,11 @@ def _tables(seq):
 def _two_form_derivatives(seq, h, tables):
     """``(b, db)``: the logical components ``b`` of the 2-form ``h`` at the quadrature points, ``(n_q, 3)``, and
     their logical derivatives ``db[a, q, i] = d_a b^i``, ``(3, n_q, 3)``."""
-    prim, der, dprim, dder, _ = tables
-    raw = seq.odd.E(2).T @ h
-
-    def info(a):
-        # Component c uses the 0-form splines on axis c and the derivative splines on the others. d_a
-        # differentiates the table of axis a.
-        out = []
-        for c in range(3):
-            tabs = [prim[i] if i == c else der[i] for i in range(3)]
-            if a is not None:
-                tabs[a] = dprim[a] if a == c else dder[a]
-            out.append((c, *tabs))
-        return out
-    b = evaluate_at_xq(raw, info(None), 3)
-    return b, jnp.stack([evaluate_at_xq(raw, info(a), 3) for a in range(3)])
+    _, _, dprim, dder, _ = tables
+    view = seq.odd
+    raw = view.E(2).T @ h
+    b = evaluate_at_xq(raw, view._form_comp_info(2), 3)
+    return b, jnp.stack([evaluate_at_xq(raw, view._form_comp_info(2, a, (dprim[a], dder[a])), 3) for a in range(3)])
 
 
 def _residual_terms(seq, h, Phi, tables):

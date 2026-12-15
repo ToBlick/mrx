@@ -487,11 +487,21 @@ class DeRhamSequence():
             raise ValueError('no operator bundle: call seq.build_preconditioners() after set_geometry_from_map')
         return self.operators
 
-    def _form_comp_info(self, k):
-        """The 1-D basis tables at the quadrature points for each component of the k-forms."""
+    def _form_comp_info(self, k, axis=None, d_tables=None):
+        """The 1-D basis tables at the quadrature points for each component ``c`` of the k-forms, as
+        ``(c, T_0, T_1, T_2)``. Component ``c`` uses the derivative splines on its derivative axes and the splines
+        on the others. With ``axis`` given, the table of that axis is replaced by its derivative along the axis,
+        taken from ``d_tables = (derivatives of the splines, derivatives of the derivative splines)`` of that axis,
+        so that the tables evaluate the derivative of each component along ``axis``."""
         form = (self.basis_0, self.basis_1, self.basis_2, self.basis_3)[k]
-        return [(c, *((self.d_basis_jk if a in form.derivative_axes(c) else self.basis_jk)[a] for a in range(3)))
-                for c in range(len(form.shape))]
+        out = []
+        for c in range(len(form.shape)):
+            deriv = form.derivative_axes(c)
+            tables = [(self.d_basis_jk if a in deriv else self.basis_jk)[a] for a in range(3)]
+            if axis is not None:
+                tables[axis] = d_tables[axis in deriv]
+            out.append((c, *tables))
+        return out
 
     def _integrate(self, f_jk, n):
         """The integrals of the quadrature values ``f_jk`` (weights included) against the n-form basis. A

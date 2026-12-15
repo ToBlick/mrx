@@ -63,23 +63,12 @@ def _derivatives_at_quadrature(view, dofs, k):
     """The logical derivatives ``d_c`` of the reference components of the k-form ``dofs`` (k = 1, 2) at the
     quadrature points, ``(n_q, 3, 3)`` with ``[q, c, i]`` the derivative of component ``i`` along ``c``: the form
     evaluated with the derivatives of its 1-D splines on the axis ``c``, exact."""
-    form = view.basis_1 if k == 1 else view.basis_2
     x = (view.quad.x_x, view.quad.x_y, view.quad.x_z)
     c_dofs = view.E(k).T @ dofs
     out = []
     for c in range(3):
-        info = []
-        for comp in range(3):
-            deriv = form.derivative_axes(comp)
-            tables = []
-            for a in range(3):
-                if a != c:
-                    tables.append((view.d_basis_jk if a in deriv else view.basis_jk)[a])
-                else:
-                    tables.append(view.dd_basis_jk[a] if a in deriv
-                                  else basis_derivative_table(view.basis_0.Lambda[a], x[a]))
-            info.append((comp, *tables))
-        out.append(evaluate_at_xq(c_dofs, info, 3))
+        d_tables = (basis_derivative_table(view.basis_0.Lambda[c], x[c]), view.dd_basis_jk[c])
+        out.append(evaluate_at_xq(c_dofs, view._form_comp_info(k, c, d_tables), 3))
     return jnp.stack(out, axis=1)
 
 
