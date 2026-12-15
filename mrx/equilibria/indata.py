@@ -43,6 +43,8 @@ import re
 from dataclasses import dataclass
 
 import numpy as np
+from scipy.interpolate import CubicSpline
+
 TWO_PI = 2.0 * np.pi
 #: VMEC's vacuum permeability, ``4 pi 1e-7`` exactly (``stel_constants``), which converts Pa to T^2 and A to T m.
 MU0 = 4e-7 * np.pi
@@ -353,7 +355,6 @@ def _power_series_i(c, x):
 def _cubic_spline(s, f, x, integrate):
     """VMEC's ``spline_cubic`` through the knots: the cubic spline with the end slopes of the parabolas through the
     three end knots, or its integral from ``s[0]``. ``x`` is clipped to the knots."""
-    from scipy.interpolate import CubicSpline  # noqa: PLC0415
     if s.size == 2:
         slope = (f[1] - f[0]) / (s[1] - s[0])
         ends = (slope, slope)
