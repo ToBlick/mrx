@@ -25,7 +25,6 @@ restriction commutes with the derivative on every ring, axis included. The seque
 
 from __future__ import annotations
 
-import math
 from typing import TYPE_CHECKING, NamedTuple
 
 import jax
@@ -37,7 +36,8 @@ from scipy.linalg import block_diag
 
 import mrx
 from mrx.differential_forms import DERIV_AXES
-from mrx.extraction_operators import _CORE_BLOCKS, _SURGERY, _core_vectors, get_xi, prolongation, ring_layout
+from mrx.extraction_operators import (_CORE_BLOCKS, _SURGERY, _core_vectors, get_xi, prolongation, raw_index,
+                                      ring_layout)
 from mrx.spline_bases import DerivativeSpline, SplineBasis, basis_table
 
 if TYPE_CHECKING:
@@ -47,6 +47,13 @@ if TYPE_CHECKING:
 def _as_single_component(values: Array) -> Array:
     """A scalar or length-1 array reshaped to ``(1,)``."""
     return jnp.reshape(jnp.asarray(values), (1,))
+
+
+def _ring(form, c, a):
+    """The raw coefficient indices of radial ring ``a`` of component ``c`` of the k-form space ``form``, shape
+    ``(n_theta, n_zeta)``."""
+    _, nt, nz = form.shape[c]
+    return raw_index(form, c, a, np.arange(nt)[:, None], np.arange(nz)[None, :])
 
 
 def _solve_tensor_collocation_axis(matrix: Array, values: Array, axis: int) -> Array:
@@ -211,16 +218,11 @@ def _axis_projections(form, xi, theta, counts):
     axis functions themselves it is the identity, so the restriction stays a projection."""
     xi = np.asarray(xi)
     m = xi.shape[2]
-    offsets = np.cumsum([0] + [math.prod(s) for s in form.shape])
     project = (_theta_projection(theta, m, False), _theta_projection(theta, m, True))
     rings = xi[:, 1, :]                                       # (3, m) ring 1 of the three axis functions
     radial = xi[1:, 1, :] - xi[1:, 0, :]                      # (2, m) their radial differences: span{cos, sin}
     span = radial.T @ np.linalg.solve(radial @ radial.T, radial)
     mean = np.full((m, m), 1.0 / m)
-
-    def raw(c, a):
-        nt, nz = form.shape[c][1], form.shape[c][2]
-        return offsets[c] + np.ravel_multi_index((a, np.arange(nt)[:, None], np.arange(nz)[None, :]), form.shape[c])
 
     axis, row0 = [], 0
     for block in _SURGERY[form.k]:
@@ -229,12 +231,12 @@ def _axis_projections(form, xi, theta, counts):
             c = block[1]
             matrix = np.linalg.solve(rings @ rings.T, rings) @ np.hstack([mean @ project[0], span @ project[0]])
             axis.append((row0 + np.arange(3)[:, None] * nz + np.arange(nz)[None, :],
-                         np.concatenate([raw(c, 0), raw(c, 1)]), matrix))
+                         np.concatenate([_ring(form, c, 0), _ring(form, c, 1)]), matrix))
             row0 += 3 * nz
         else:
             _, _, c_r, sign = block
             matrix = sign * np.linalg.solve(radial @ radial.T, radial) @ project[0]
-            axis.append((row0 + np.arange(2)[:, None] * nz + np.arange(nz)[None, :], raw(c_r, 0), matrix))
+            axis.append((row0 + np.arange(2)[:, None] * nz + np.arange(nz)[None, :], _ring(form, c_r, 0), matrix))
             row0 += 2 * nz
 
     built = {}
@@ -247,7 +249,7 @@ def _axis_projections(form, xi, theta, counts):
             kept = np.zeros((m, m)) if derivative else span
             matrix = np.hstack([(np.eye(m) - kept) @ project[derivative], project[derivative]])
             groups.append((first + np.arange(m)[:, None] * nz + np.arange(nz)[None, :],
-                           np.concatenate([raw(c, 0), raw(c, 1)]), matrix))
+                           np.concatenate([_ring(form, c, 0), _ring(form, c, 1)]), matrix))
         built[dirichlet] = groups
     return built
 
@@ -315,11 +317,6 @@ def _axis_commuting(form, order, theta, counts):
     K = order
     m = theta.n if counts is None else int(counts[K + 1])
     Pi, L = _polar_cochain(np.asarray(form.Lambda[0].T), theta.p, K, m)
-    offsets = np.cumsum([0] + [math.prod(s) for s in form.shape])
-
-    def raw(c, a):
-        nt, nz = form.shape[c][1], form.shape[c][2]
-        return offsets[c] + np.ravel_multi_index((a, np.arange(nt)[:, None], np.arange(nz)[None, :]), form.shape[c])
 
     core, coupling, row0 = [], [], 0
     for degree, comps in _CORE_BLOCKS[form.k]:
@@ -328,7 +325,7 @@ def _axis_commuting(form, order, theta, counts):
         for c, sign in comps:
             rho = sign * _theta_projection(theta, m, 1 in form.derivative_axes(c))
             for a in range(K) if 0 in form.derivative_axes(c) else range(K + 1):
-                cols.append(raw(c, a))
+                cols.append(_ring(form, c, a))
                 blocks.append(rho)
         cols, rho_in = np.concatenate(cols), block_diag(*blocks)
         n = len(Pi[degree])
@@ -338,7 +335,7 @@ def _axis_commuting(form, order, theta, counts):
             # the block's first component has radial derivative splines, its ring K is the first of the bulk
             c, sign = comps[0]
             rho = _theta_projection(theta, m, 1 in form.derivative_axes(c))
-            coupling.append((c, np.concatenate([raw(c, K), cols]), np.hstack([rho, sign * L[degree] @ rho_in])))
+            coupling.append((c, np.concatenate([_ring(form, c, K), cols]), np.hstack([rho, sign * L[degree] @ rho_in])))
 
     built = {}
     for dirichlet in (False, True):
@@ -364,17 +361,11 @@ def ring_projections(seq):
     theta = seq.basis_0.Lambda[1]
     built = {}
     for k, form in enumerate((seq.basis_0, seq.basis_1, seq.basis_2, seq.basis_3)):
-        offsets = np.cumsum([0] + [math.prod(s) for s in form.shape])
         c_jump, c_partner, sign = _JUMP_PARTNER.get(k, (None, None, 0.0))
         K = seq.axis_order
         m0 = theta.n if counts is None else counts[K + 1]
         axis = (_axis_projections(form, get_xi(m0, seq.p), theta, counts) if K == 1 else
                 _axis_commuting(form, K, theta, counts))
-
-        def raw(c, a):
-            nt, nz = form.shape[c][1], form.shape[c][2]
-            return offsets[c] + np.ravel_multi_index((a, np.arange(nt)[:, None], np.arange(nz)[None, :]), form.shape[c])
-
         for dirichlet in (False, True):
             groups = {}
             records = () if counts is None else ring_layout(form, dirichlet, counts, K)
@@ -383,7 +374,8 @@ def ring_projections(seq):
                 if (m == theta.n and m_in == m) or (a == K and 0 in form.derivative_axes(c)):
                     continue
                 rows = first + np.arange(m)[:, None] * nz + np.arange(nz)[None, :]
-                cols = raw(c, a) if m_in == m else np.concatenate([raw(c, a), raw(c_partner, a)])
+                cols = (_ring(form, c, a) if m_in == m else
+                        np.concatenate([_ring(form, c, a), _ring(form, c_partner, a)]))
                 groups.setdefault((c, m, m_in, derivative), []).append((rows, cols))
             built[(k, dirichlet)] = tuple(
                 (jnp.asarray(rows[None]), jnp.asarray(cols[None]), jnp.asarray(matrix))

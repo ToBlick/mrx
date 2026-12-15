@@ -460,7 +460,13 @@ def axis_blocks(form, order, m0):
     return out
 
 
-def _surgery_rows(form, xi, col, append):
+def raw_index(form, c, i, j, m):
+    """The index in the raw coefficient vector of the k-form space ``form`` (a column of the extraction) of the
+    coefficient of component ``c`` on radial ring ``i``, theta index ``j`` and zeta index ``m``."""
+    return sum(math.prod(s) for s in form.shape[:c]) + np.ravel_multi_index((i, j, m), form.shape[c])
+
+
+def _surgery_rows(form, xi, append):
     """The axis rows of axis order 1: the C^1 polar surgery of Toshniwal et al. with the weights ``xi`` of
     :func:`get_xi`, written by ``append(row, cols, values)``. Returns the number of rows."""
     p = form.Lambda[1].p
@@ -474,7 +480,7 @@ def _surgery_rows(form, xi, col, append):
             for q in range(3):
                 for m in range(n_layers):
                     for i in range(2):
-                        append(row0 + q * n_layers + m, col(c, i, js, m), R0 @ xi[q, i, :])
+                        append(row0 + q * n_layers + m, raw_index(form, c, i, js, m), R0 @ xi[q, i, :])
             row0 += 3 * n_layers
         else:
             _, c_t, c_r, sign = block
@@ -485,8 +491,8 @@ def _surgery_rows(form, xi, col, append):
                 q = q_local + 1
                 for m in range(n_layers):
                     row = row0 + q_local * n_layers + m
-                    append(row, col(c_t, 1, js_t, m), R1 @ (xi[q, 1, (g + 1) % m0] - xi[q, 1, g]))
-                    append(row, col(c_r, 0, js_r, m), sign * (R0 @ (xi[q, 1, g] - xi[q, 0, g])))
+                    append(row, raw_index(form, c_t, 1, js_t, m), R1 @ (xi[q, 1, (g + 1) % m0] - xi[q, 1, g]))
+                    append(row, raw_index(form, c_r, 0, js_r, m), sign * (R0 @ (xi[q, 1, g] - xi[q, 0, g])))
             row0 += 2 * n_layers
     return row0
 
@@ -510,11 +516,7 @@ def build_extraction(form, dirichlet, counts, order):
     """
     p = form.Lambda[1].p
     m0 = int(_counts(form, counts)[order + 1])
-    offsets = np.cumsum([0] + [math.prod(s) for s in form.shape])
     rows, cols, data, core = [], [], [], []
-
-    def col(c, i, j, m):
-        return offsets[c] + np.ravel_multi_index((i, j, m), form.shape[c])
 
     def append(row, col_idx, values):
         col_idx = np.asarray(col_idx, dtype=np.int32).reshape(-1)
@@ -529,14 +531,14 @@ def build_extraction(form, dirichlet, counts, order):
 
     row0 = 0
     if order == 1:
-        row0 = _surgery_rows(form, get_xi(m0, p), col, append)
+        row0 = _surgery_rows(form, get_xi(m0, p), append)
     else:
         for comps, functions, n_layers in axis_blocks(form, order, m0):
             for v in functions:
                 for m in range(n_layers):
                     for (c, _), fine in zip(comps, v):
                         i, j = np.nonzero(fine)
-                        append(row0 + m, col(c, i, j, m), fine[i, j])
+                        append(row0 + m, raw_index(form, c, i, j, m), fine[i, j])
                 row0 += n_layers
 
     for c, a, m, derivative, first, nz in ring_layout(form, dirichlet, counts, order):
@@ -544,7 +546,7 @@ def build_extraction(form, dirichlet, counts, order):
         j, g = np.nonzero(R)
         iz = np.arange(nz)
         rows.append((first + g[:, None] * nz + iz[None, :]).astype(np.int32).ravel())
-        cols.append(np.asarray(col(c, a, j[:, None], iz[None, :]), dtype=np.int32).ravel())
+        cols.append(np.asarray(raw_index(form, c, a, j[:, None], iz[None, :]), dtype=np.int32).ravel())
         data.append(np.repeat(R[j, g], nz))
         row0 = first + m * nz
 
