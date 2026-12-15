@@ -44,8 +44,8 @@ The step is taken before every chunk of Newton steps. The chunk then runs with t
   and toroidal fluxes (:func:`transform_moments`),
   :func:`project_iota_target` a target transform projected onto the same splines, and
   :func:`enclosed_current` the current inside the label's level sets.
-- :func:`current_start` adds the current of a target to a vacuum field along the field, a start with the target's
-  current and the vacuum's surfaces.
+- :func:`current_start` adds the current of a target to the start field along the field, a start with the target's
+  current and the start field's surfaces to first order.
 - :func:`load_iota_target` reads a transform from a wout or a VMEC input namelist with ``NCURR = 0``,
   :func:`load_current_target` a current from a namelist with ``NCURR = 1``.
 
@@ -194,9 +194,10 @@ def load_iota_target(path):
 
 
 def current_start(seq, B, s_q, mu_star):
-    """``(B_J, info)``: the field ``B_J`` of the current ``J = sigma(s) B`` along the field ``B`` (a vacuum field) on the
-    label ``s_q`` (at the quadrature points), with ``sigma = (mu0 I*)'(s) / Phi`` so that the toroidal current inside
-    every surface is ``I*(s)``, ``Phi`` the toroidal flux per unit ``zeta``. ``mu0 I*`` is the target with the moments
+    """``(B_J, info)``: the field ``B_J`` of the current ``J = sigma(s) B`` along the start field ``B`` (the geometry
+    file's field, the vacuum field of a namelist) on the label ``s_q`` (at the quadrature points), with
+    ``sigma = (mu0 I*)'(s) / Phi`` so that the toroidal current inside every surface is ``I*(s)``, ``Phi`` the
+    toroidal flux per unit ``zeta``. ``mu0 I*`` is the target with the moments
     ``mu_star`` (:func:`current_target`) projected onto the profile space (:func:`_l2_projection`), its derivative
     taken in ``s``.
 
@@ -204,9 +205,9 @@ def current_start(seq, B, s_q, mu_star):
     Hodge split. ``curl a`` sees only the co-exact part of the load, so the current of ``B_J``
     (:func:`mrx.relaxation.physics.current`) is the divergence-free part of ``J`` in the 1-forms: the gradient part,
     from ``B . grad sigma``, of a label that is not exactly a flux function, drops out. ``a`` has no tangential trace,
-    so ``B_J`` has no flux through the wall, no harmonic part and no toroidal flux through a section. ``J x B`` is
-    ``sigma B x B_J``, second order in the current: ``B + B_J`` is force free to first order and has the vacuum's
-    topology to first order. ``info`` is the signed count of the solve."""
+    so ``B_J`` has no flux through the wall, no harmonic part and no toroidal flux through a section. ``J`` adds the
+    force ``sigma B x B_J``, second order in the current: on a vacuum field ``B + B_J`` is force free to first order.
+    It has the topology of ``B`` to first order. ``info`` is the signed count of the solve."""
     odd = seq.odd
     Bq = odd.evaluate_at_quadrature(B, 2)
     phi = toroidal_flux(seq, B)
