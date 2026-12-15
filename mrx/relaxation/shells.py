@@ -143,7 +143,7 @@ def shell_gradients(seq, s, Q, e, m):
 
     def one(q):
         values, indices = table
-        rhs = zero_total_t(even._scalar_load_values(jnp.sum(values * q[indices], axis=1), 3), e, m)
+        rhs = zero_total_t(even.scalar_load_values(jnp.sum(values * q[indices], axis=1), 3), e, m)
         _, xi, info = _hodge_split(even, rhs, 3, None)
         return to_working(xi), info
     return jax.lax.map(one, Q.T)
@@ -171,7 +171,7 @@ class Shells(eqx.Module):
 @eqx.filter_jit
 def _shell_parts(seq, B, Xi, p_q, kappa, mass_tol):
     # the target's work along xi_j, int p* div xi_j dV, with the divergence of the xi_j themselves
-    g_p = Xi @ (seq.even.G[2].T @ seq.even._scalar_load_values(p_q, 3))
+    g_p = Xi @ (seq.even.G[2].T @ seq.even.scalar_load_values(p_q, 3))
     penalty = parallel_penalty_profile(atom_profiles(seq, B), kappa)
     Hs = second_variation(seq, B, None, penalty, mass_tol)
     D = jax.lax.map(lambda xi: Xi @ Hs(xi), Xi)
@@ -188,7 +188,7 @@ def build_shells(seq, B, s_q, p_q, kappa, mass_tol, cells):
     even = seq.even
     K = cells + PROFILE_DEGREE
     Q = jnp.asarray(np.linalg.qr(np.eye(K) - 1.0 / K)[0][:, :K - 1])
-    m = even._scalar_load_values(jnp.ones_like(s_q), 3)          # the integrals of the basis functions
+    m = even.scalar_load_values(jnp.ones_like(s_q), 3)          # the integrals of the basis functions
     e = even.M[3].solve(m)
     Xi, info = shell_gradients(seq, s_q, Q, e, m)
     g_p, D = _shell_parts(seq, B, Xi, p_q, kappa, mass_tol)

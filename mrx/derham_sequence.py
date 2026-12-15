@@ -236,7 +236,7 @@ class DeRhamSequence():
         (k = 1, 2), which are pulled back here."""
         f_jk = jax.lax.map(f, self.quad.x, batch_size=mrx.MAP_BATCH_SIZE_INNER)
         if k in (0, 3):
-            return self._scalar_load_values(jnp.reshape(f_jk, (-1,)), k)
+            return self.scalar_load_values(jnp.reshape(f_jk, (-1,)), k)
         # covariant components DPhi^T f. DPhi is not stored on the geometry, so it is recomputed here
         return self.vector_load_values(jnp.einsum('qji,qj->qi', map_jacobian_at(self.map, self.quad.x), f_jk), 1, k)
 
@@ -581,7 +581,7 @@ class DeRhamSequence():
             rep = 2
         return self.vector_load_values(c, rep, n)
 
-    def _scalar_load_values(self, s_jk, n):
+    def scalar_load_values(self, s_jk, n):
         """The integrals of the scalar ``s_jk`` (values at the quadrature points) against the n-form basis, n = 0, 3."""
         weight = self.quad.w * self.jacobian_j if n == 0 else self.quad.w
         return self._integrate((s_jk * weight)[:, None], n)
@@ -609,7 +609,7 @@ class DeRhamSequence():
             s_jk = jnp.einsum('jk,jkl,jl->j', w_jk, self.metric_jkl, u_jk) / self.jacobian_j ** 2
         else:
             s_jk = jnp.sum(w_jk * u_jk, axis=1) / self.jacobian_j
-        return self._scalar_load_values(s_jk, n)
+        return self.scalar_load_values(s_jk, n)
 
 
 # ``_base`` (the full sequence behind a parity view) is static. As a pytree child it would

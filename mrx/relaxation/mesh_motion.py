@@ -282,7 +282,7 @@ def tangent(seq, delta):
     d = _section_values(seq, Phi, jnp.concatenate([delta, jnp.zeros_like(delta[:1])]))
     xi = jnp.linalg.solve(D[:, :2, :2], d[..., None])[..., 0]
     dX3 = jnp.sum(D[:, 2, :2] * xi, axis=1)
-    c = odd.M[0].solve(odd._scalar_load_values(dX3, 0))
+    c = odd.M[0].solve(odd.scalar_load_values(dX3, 0))
     return jnp.concatenate([delta, (odd.E(0).T @ c).reshape((1,) + delta.shape[1:])])
 
 
@@ -469,7 +469,7 @@ def harmonic_displacement(seq, q):
     dX = _resection(seq, q_q, dq_q)
     views = (seq.even.free, seq.odd.free, seq.odd.free) if seq.half_period else (seq.free,) * 3
     shape = seq.basis_0.shape[0]
-    delta = jnp.stack([(v.E(0).T @ v.M[0].solve(v._scalar_load_values(d, 0))).reshape(shape)
+    delta = jnp.stack([(v.E(0).T @ v.M[0].solve(v.scalar_load_values(d, 0))).reshape(shape)
                        for v, d in zip(views, dX)])
     lam, ratio = _backtrack(seq, delta)
     return moved(seq.map, lam * delta), dict(shift_max=float(jnp.max(jnp.abs(q_q / (1.0 + dq_q)))), lam=lam,

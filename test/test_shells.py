@@ -33,21 +33,21 @@ def test_shell_velocity_and_row(seq, b0):
     r = seq.quad.x[:, 0]
     s = r ** 2
     # a target that is a 3-form: int p* div xi dV = p3 . M_3 G_2 xi
-    p3 = even.M[3].solve(even._scalar_load_values(1.0 - s, 3))
+    p3 = even.M[3].solve(even.scalar_load_values(1.0 - s, 3))
     p_q = even.evaluate_at_quadrature(p3, 3)[:, 0] / seq.jacobian_j
     shells, info = build_shells(seq, b0, s, p_q, NEWTON_PENALTY, NEWTON_MASS_SOLVE_TOL, profile_cells(seq))
     Xi = shells.Xi
     K = profile_cells(seq) + PROFILE_DEGREE
     Q = jnp.asarray(np.linalg.qr(np.eye(K) - 1.0 / K)[0][:, :K - 1])     # the combinations of build_shells
     values, indices = shell_table(K, s)
-    e = even.M[3].solve(even._scalar_load_values(jnp.ones_like(s), 3))          # the 3-form of the constant 1
+    e = even.M[3].solve(even.scalar_load_values(jnp.ones_like(s), 3))          # the 3-form of the constant 1
     w_e = seq.quad.w * even.evaluate_at_quadrature(e, 3)[:, 0]
     a = jax.random.normal(jax.random.PRNGKey(0), (even.n(1),))
     curl = even.G[1] @ a
     div_err, orth, pressure = [], [], []
     for j in range(K - 1):
         g = jnp.sum(values * Q[:, j][indices], axis=1)
-        f = even.M[3].solve(even._scalar_load_values(g - jnp.sum(w_e * g) / jnp.sum(w_e), 3))
+        f = even.M[3].solve(even.scalar_load_values(g - jnp.sum(w_e * g) / jnp.sum(w_e), 3))
         div_xi = even.G[2] @ Xi[j]
         div_err.append(float(even.l2_norm(div_xi - f, 3) / even.l2_norm(f, 3)))
         orth.append(abs(float(Xi[j] @ (even.M[2] @ curl))) / float(even.l2_norm(Xi[j], 2) * even.l2_norm(curl, 2)))

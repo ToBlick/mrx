@@ -172,7 +172,7 @@ def flux_label(seq, B_jk, anisotropy=ANISOTROPY, guess=None, tol=None, maxiter=M
     A = flux_label_operator(seq, B_jk, anisotropy)
     A_par = flux_label_operator(seq, B_jk, 0.0)
     P = flux_label_preconditioner(seq, B_jk, anisotropy)
-    b = even._scalar_load_values(jnp.ones(seq.quad.w.shape), 0)
+    b = even.scalar_load_values(jnp.ones(seq.quad.w.shape), 0)
     tol = even.tol if tol is None else tol
     T1, info1 = preconditioned_cg(A, b, M=P, tol=tol, maxiter=maxiter, x0=guess)
     # the perpendicular flux divergence of T1, kperp A_perp T1 = A T1 - A_par T1 = b - A_par T1 to the tolerance,
