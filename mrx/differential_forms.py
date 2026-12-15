@@ -51,17 +51,12 @@ class DifferentialForm:
         self.nr, self.nt, self.nz = ns
         self.dr, self.dt, self.dz = (n - (t == "clamped") for n, t in zip(ns, types))
         n_axis = ((self.nr, self.nt, self.nz), (self.dr, self.dt, self.dz))
-        self._deriv_axes = DERIV_AXES[k]
         self.bases = tuple(TensorBasis([(self.dLambda if a in d else self.Lambda)[a] for a in range(3)])
-                           for d in self._deriv_axes)
-        self.shape = tuple(tuple(n_axis[a in d][a] for a in range(3)) for d in self._deriv_axes)
+                           for d in DERIV_AXES[k])
+        self.shape = tuple(tuple(n_axis[a in d][a] for a in range(3)) for d in DERIV_AXES[k])
         sizes = [math.prod(s) for s in self.shape] + [0]
         self.n1, self.n2 = sizes[:2]
         self.n = sum(sizes)
-
-    def derivative_axes(self, c):
-        """Return the axes on which component ``c`` uses the derivative splines."""
-        return self._deriv_axes[c]
 
     def raw_blocks(self, raw):
         """Split a vector of spline coefficients (before the extraction of the sequence) into
@@ -91,14 +86,13 @@ class DifferentialForm:
 class DiscreteFunction:
     """A discrete form that can be evaluated at logical points.
 
-    ``dof`` are the degrees of freedom on the form basis (a :class:`DifferentialForm`,
-    the second argument). If they come from a de Rham
-    sequence, pass its extraction ``E`` (for example ``seq.E(k)``), which maps them to the
-    spline coefficients. With ``E=None`` the ``dof`` are the spline coefficients themselves."""
+    ``dof`` are the degrees of freedom of a de Rham sequence on the form basis ``Lambda`` (a
+    :class:`DifferentialForm`), and ``E`` is the sequence's extraction (for example ``seq.E(k)``), which maps them
+    to the spline coefficients."""
 
-    def __init__(self, dof, Lambda, E=None):
+    def __init__(self, dof, Lambda, E):
         self.Lambda = Lambda
-        self.raw = Lambda.raw_blocks(dof if E is None else E.T @ dof)
+        self.raw = Lambda.raw_blocks(E.T @ dof)
 
     def __call__(self, x):
         return self.Lambda.contract(self.raw, x)
@@ -137,8 +131,7 @@ def det33(mat: jnp.ndarray) -> jnp.ndarray:
 
 
 def adj33(mat: jnp.ndarray) -> jnp.ndarray:
-    """Return the adjugate ``det(A) A^-1`` of a 3x3 matrix. Unlike the inverse it is finite
-    where ``det A = 0``, as on the polar axis."""
+    """Return the adjugate ``det(A) A^-1`` of a 3x3 matrix."""
     m1, m2, m3 = mat[0]
     m4, m5, m6 = mat[1]
     m7, m8, m9 = mat[2]

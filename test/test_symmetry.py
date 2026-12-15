@@ -21,7 +21,7 @@ from mrx.relaxation.loop import TimeStepper, initial_state
 from mrx.relaxation.newton import NEWTON_MASS_SOLVE_TOL, NEWTON_PENALTY
 from mrx.relaxation.physics import compute_force, compute_helicity
 from mrx.relaxation.seeding import parallel_seed
-from mrx.relaxation.shells import ERROR_BINS, build_shells, label, pressure_error, profile_cells
+from mrx.relaxation.shells import build_shells, label, pressure_error, profile_cells
 from mrx.relaxation.twist import build_slips, current_on_label, iota_residual, slip_transform
 from test.conftest import SHEARED_NS, energy_derivatives
 
@@ -50,8 +50,7 @@ def _functionals(eq, seq):
     out["first_variation"] = energy_derivatives(seq, B, F / even.l2_norm(F, 2))[0]
     out["helicity"] = float(compute_helicity(B, seq, jnp.zeros(odd.n(1)))[0])
     s_q, T, _ = label(seq, B, ANISOTROPY, None, LABEL_TOL)
-    out["pressure_error"] = np.asarray(pressure_error(seq, p, s_q, jnp.asarray(eq.mu0_p_of_s(np.asarray(s_q))),
-                                                      ERROR_BINS))
+    out["pressure_error"] = np.asarray(pressure_error(seq, p, s_q, jnp.asarray(eq.mu0_p_of_s(np.asarray(s_q)))))
     a, b, e = label_spline(seq, T, odd.evaluate_at_quadrature(B, 2))
     out["label_bounds"] = np.array([a, b])
     out["label_moments"] = np.asarray(e)
@@ -61,7 +60,7 @@ def _functionals(eq, seq):
     residual = iota_residual(seq, B, s_q, eq.iota, mu.size)
     # local means of iota - iota*, a cancellation: compared on the scale of the transform
     out["iota_residual"] = np.concatenate([np.asarray(residual(B)[0]), [float(eq.iota(0.0))]])
-    out["iota_jacobian"] = slip_transform(residual, B, slips.maps(seq)[0], mu.size)
+    out["iota_jacobian"] = slip_transform(residual, B, slips.maps()[0], mu.size)
     shells, _ = build_shells(seq, B, s_q, jnp.asarray(eq.mu0_p_of_s(np.asarray(s_q))), NEWTON_PENALTY,
                              NEWTON_MASS_SOLVE_TOL, profile_cells(seq))
     out["shell_means"] = np.asarray(shells.g_p)

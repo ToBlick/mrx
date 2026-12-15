@@ -24,7 +24,7 @@ import jax.numpy as jnp
 import numpy as np
 
 import mrx.double_single as ds
-from mrx.precision import DTYPE, LOW_DTYPE, MAX_PASSES, eps, lift, low, to_working
+from mrx.precision import DTYPE, LOW_DTYPE, MAX_PASSES, PAIRS, eps, lift, low, to_working
 
 
 def preconditioned_cg(A_matvec, b, M, tol, maxiter, x0=None, norm=None):
@@ -171,14 +171,15 @@ def deflation_projectors(vs, mass_matvec):
 PASS_CAP = 1e-2
 
 
-def refine(apply, solve, b, *, tol, norm, x0=None, project=None, residual=None):
-    """Solve ``A x = b`` by repeated corrections and return ``(x, info)``.
+def refine(solve, b, *, tol, norm, x0, residual, project):
+    """Solve ``A x = b`` by repeated corrections from ``x0`` and return ``(x, info)``.
 
-    Each pass computes the residual ``r = b - A x`` with ``apply`` (``x -> A x``), solves
-    ``A d = r`` approximately with ``solve(r, rtol) -> (d, info)`` and adds ``d`` to ``x``. It stops
-    when ``norm(r) <= tol norm(b)`` or after
+    Each pass computes the residual ``r = residual(x)``, solves ``A d = r`` approximately with
+    ``solve(r, rtol) -> (d, info)`` and adds ``d`` to ``x``. It stops when ``norm(r) <= tol norm(b)`` or after
     :data:`~mrx.precision.MAX_PASSES` passes. ``info`` counts the inner iterations of all passes, negative when
     the stopping test fails. A residual that is not finite fails it before the first pass: ``info`` is then -1.
+    ``b`` enters only through its norm, so the residual need not be of the form ``b - A x``: that of
+    :func:`mrx.operators._pair_loop` is the residual of a block system.
 
     ``rtol`` aims at half the target: it is ``tol norm(b) / (2 norm(r))``, between
     ``tol`` and :data:`PASS_CAP`. So a pass does not ask for much more than the
@@ -187,24 +188,16 @@ def refine(apply, solve, b, *, tol, norm, x0=None, project=None, residual=None):
     almost nothing: the composite solves deliver several times less than ``rtol`` in ``norm``, and a pass that
     asks for a factor 10 then hardly moves.
 
-    ``x`` and ``apply(x)`` are in the accurate precision (a :class:`~mrx.double_single.DS` in float32), and so is
-    the residual: the cancellation of ``b`` against ``A x`` loses nothing, and ``solve`` and ``project`` get it as
+    ``x`` and the residual are in the accurate precision (a :class:`~mrx.double_single.DS` in float32): the
+    cancellation of ``b`` against ``A x`` loses nothing, and ``solve`` and ``project`` get the residual as
     it is. Rounded, it would be consistent with a singular ``A`` only to the round-off of float32, and a solve that
     asks for less diverges. ``norm`` rounds it. ``b`` may be a float array or a :class:`~mrx.double_single.DS`.
 
     ``norm`` measures residuals. The callers pass the norm given by the mass preconditioner of the
     residual's space. ``project`` is applied to every residual, to keep it in the range of ``A``. It acts on
     the rounded residual, so a part of ``b`` outside that range has to be removed from ``b`` beforehand, to the
-    accuracy of ``b``. A solve whose residual is not of the form ``b - A x`` passes ``residual(x)`` and ``x0``
-    instead of ``apply``, and ``b`` is then used only for its norm.
+    accuracy of ``b``.
     """
-    if project is None:
-        def project(r): return r
-    if residual is None:
-        x0 = jnp.zeros(b.shape, dtype=DTYPE) if x0 is None else x0
-
-        def residual(x):
-            return b - apply(x)
     x = lift(x0)
 
     def current(x):
@@ -244,14 +237,16 @@ def solve_singular_cg(A_matvec, b, vs, *, precond_matvec, tol, maxiter, mass_mat
     :class:`~mrx.double_single.DS` in, a :class:`~mrx.double_single.DS` out. ``x`` is returned in the accurate
     precision.
     """
-    project_primal, project_dual = deflation_projectors(to_working(vs), mass_matvec)
+    # The kernel leaves b and the solution once each, to their own accuracy. p comes out of P in the projected
+    # space, so A p needs no projection, and r stays b - A x. Only double-single kernel vectors have a second,
+    # working-precision pair of projections.
+    exact_primal, exact_dual = deflation_projectors(vs, mass_matvec)
+    project_primal, project_dual = (deflation_projectors(to_working(vs), mass_matvec) if PAIRS
+                                    else (exact_primal, exact_dual))
 
     def P(x):
         return project_primal(precond_matvec(project_dual(x)))
 
-    # The kernel leaves b and the solution once each, to their own accuracy. p comes out of P in the projected
-    # space, so A p needs no projection, and r stays b - A x
-    exact_primal, exact_dual = deflation_projectors(vs, mass_matvec)
     x, info = preconditioned_cg(A_matvec, exact_dual(lift(b)), P, tol, maxiter,
                                 x0=None if x0 is None else project_primal(to_working(x0)), norm=norm)
     return exact_primal(x), info
@@ -398,10 +393,10 @@ def minres(A_matvec, b, *, M, tol, maxiter, norm, npc_exit=False, reorthogonaliz
         )
 
     final_state = jax.lax.while_loop(cond_fn, body_fn, init_state)
-    x_final = final_state.x.astype(dtype)
     info = jnp.where(final_state.converged, final_state.k, -final_state.k)
     if npc_exit:
-        # The NPC direction is the preconditioned residual of the frozen iterate.
-        d_npc = M(b - A_matvec(final_state.x)).astype(dtype)
-        return jnp.where(final_state.npc, d_npc, x_final), info, final_state.npc
-    return x_final, info
+        # The NPC direction is the preconditioned residual of the frozen iterate, formed only when the exit is taken
+        x_out = jax.lax.cond(final_state.npc, lambda x: M(b - A_matvec(x)).astype(dtype), lambda x: x.astype(dtype),
+                             final_state.x)
+        return x_out, info, final_state.npc
+    return final_state.x.astype(dtype), info

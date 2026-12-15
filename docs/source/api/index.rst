@@ -11,12 +11,14 @@ documented in their source and in the concept pages.
 
    geometry
    derham_sequence
+   spline_bases
    differential_forms
    symmetry
    nullspace
    solvers
    precision
    paths
+   timings
 
 .. toctree::
    :maxdepth: 1
@@ -46,6 +48,7 @@ documented in their source and in the concept pages.
    diagnostics.poincare
    flux_label
    diagnostics.plotting
+   diagnostics.plotstyle
 
 .. toctree::
    :maxdepth: 1

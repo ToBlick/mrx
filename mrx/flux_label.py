@@ -95,7 +95,13 @@ def flux_label_operator(seq, B_jk, anisotropy=ANISOTROPY):
     return apply
 
 
-def flux_label_preconditioner(seq, B_jk, anisotropy=ANISOTROPY, radial_wavenumber=2.0):
+#: The radial wavenumber ``k_r`` of :func:`flux_label_preconditioner`, a typical radial scale of the error that the
+#: angular Fourier scaling cannot resolve. On the cases measured there 2 was within 10 % of the best value over 0.25 to
+#: 8.
+RADIAL_WAVENUMBER = 2.0
+
+
+def flux_label_preconditioner(seq, B_jk, anisotropy=ANISOTROPY):
     """An approximate inverse of :func:`flux_label_operator`: the k=0 Laplacian preconditioner ``P_L``,
     rescaled per Fourier mode by how much the anisotropy changes the operator, ``W P_L W``.
 
@@ -105,16 +111,14 @@ def flux_label_preconditioner(seq, B_jk, anisotropy=ANISOTROPY, radial_wavenumbe
         lambda(r, m, n) = k^T <K> k / k^T <J G^-1> k,   k = (k_r, m, n),
 
     with ``<.>`` the average over the angles of the layer. Averaging the quadratic forms keeps a mode whose
-    parallel derivative varies over the surface from being taken for resonant. ``k_r`` is the
-    ``radial_wavenumber``, a typical radial scale of the error that the angular Fourier scaling cannot resolve.
-    The radial-angular cross terms are dropped. ``W`` scales by ``lambda^-1/2`` (two FFTs), so the product is
-    symmetric positive definite and needs no inner solve.
+    parallel derivative varies over the surface from being taken for resonant. ``k_r`` is
+    :data:`RADIAL_WAVENUMBER`. The radial-angular cross terms are dropped. ``W`` scales by ``lambda^-1/2`` (two
+    FFTs), so the product is symmetric positive definite and needs no inner solve.
 
     Measured on the li383 VMEC field (float64, tol 1e-8, 2026-09-26): 70-90 iterations at (8,12,12) p=2 for every
     anisotropy from 1e-2 to 1e-6, where ``P_L`` alone needs 80 to 1000. At (16,32,32) p=3 it needs 206 / 313 / 894
     at 1e-2 / 1e-4 / 1e-6, ``P_L`` alone 206 / 1370 / more than 5000. Half of the remaining growth comes from the
-    angles not being straight-field-line angles, where a Fourier mode is not a parallel eigenmode. A
-    ``radial_wavenumber`` of 2 was within 10 % of the best value over 0.25 to 8 in all these cases.
+    angles not being straight-field-line angles, where a Fourier mode is not a parallel eigenmode.
     """
     even = seq.even
     K = _conductivity(seq, jnp.asarray(B_jk), anisotropy)
@@ -134,7 +138,7 @@ def flux_label_preconditioner(seq, B_jk, anisotropy=ANISOTROPY, radial_wavenumbe
     def form(X):
         """``k^T X k`` per DoF layer and mode, ``(s1, s2, s3)``."""
         Xr = [[jnp.interp(r, seq.quad.x_x, X[:, i, j])[:, None, None] for j in range(3)] for i in range(3)]
-        return (Xr[0][0] * radial_wavenumber ** 2 + Xr[1][1] * m ** 2 + 2 * Xr[1][2] * m * n
+        return (Xr[0][0] * RADIAL_WAVENUMBER ** 2 + Xr[1][1] * m ** 2 + 2 * Xr[1][2] * m * n
                 + Xr[2][2] * n ** 2)
 
     scale = 1.0 / jnp.sqrt(form(Kr) / form(Lr))
@@ -168,7 +172,7 @@ def flux_label(seq, B_jk, anisotropy=ANISOTROPY, guess=None, tol=None, maxiter=M
     A = flux_label_operator(seq, B_jk, anisotropy)
     A_par = flux_label_operator(seq, B_jk, 0.0)
     P = flux_label_preconditioner(seq, B_jk, anisotropy)
-    b = even._scalar_load_values(jnp.ones(seq.quad.w.shape), 0)
+    b = even.scalar_load_values(jnp.ones(seq.quad.w.shape), 0)
     tol = even.tol if tol is None else tol
     T1, info1 = preconditioned_cg(A, b, M=P, tol=tol, maxiter=maxiter, x0=guess)
     # the perpendicular flux divergence of T1, kperp A_perp T1 = A T1 - A_par T1 = b - A_par T1 to the tolerance,
@@ -211,14 +215,15 @@ def _flux_spline(seq, T_q, a, b, B_jk):
     f = seq.quad.w * jnp.asarray(B_jk)[:, 2]
     values, indices = jax.vmap(d.evaluate_local)((T_q - a) / (b - a))
     m = -jnp.zeros(d.n, f.dtype).at[indices].add(values * f[:, None]) / jnp.sum(f)
-    slope = jnp.asarray(_gram_inverse(nc), dtype=f.dtype) @ m
+    slope = jnp.asarray(derivative_gram_inverse(nc), dtype=f.dtype) @ m
     return -jnp.concatenate([jnp.cumsum(slope[::-1])[::-1], jnp.zeros(1, f.dtype)])
 
 
 @functools.cache
-def _gram_inverse(cells):
-    """The inverse of the Gram matrix of the derivative splines of the clamped cubic splines on ``cells`` uniform
-    cells of ``[0, 1]`` (quadratic, unit integral), by three Gauss points per cell, float64."""
+def derivative_gram_inverse(cells):
+    """The inverse of the Gram matrix ``int M_i M_j du`` of the derivative splines ``M_j`` of the clamped cubic splines
+    on ``cells`` uniform cells of ``[0, 1]`` (quadratic, unit integral), exact by three Gauss points per cell, float64.
+    The label's spline and the profile space (:func:`mrx.relaxation.shells.profile_basis`) are such splines."""
     x, w = np.polynomial.legendre.leggauss(3)
     edges = np.linspace(0.0, 1.0, cells + 1)
     xq = (0.5 * (edges[1:] - edges[:-1])[:, None] * (x + 1.0) + edges[:-1, None]).ravel()
@@ -260,22 +265,26 @@ def enclosed_flux_map(seq, T, B_jk):
     return sigma
 
 
+def mean_transform(seq, B_jk):
+    """The mean transform ``iota = nfp int B . grad theta dV / int B . grad zeta dV`` of the field with the reference
+    components ``B_jk`` at the quadrature points, one global ratio of the field's own components with the logical
+    angle ``theta``, the angle about the pole, as the iota loop's integrand
+    (:func:`mrx.relaxation.twist.iota_residual`) has it about the magnetic axis. After the start move of
+    ``--mesh.align`` the pole is the start field's axis. A field with no poloidal component, the vacuum of an
+    axisymmetric domain, has ``iota = 0`` whatever the label."""
+    Bq = jnp.asarray(B_jk)
+    return seq.nfp * jnp.sum(seq.quad.w * Bq[:, 1]) / jnp.sum(seq.quad.w * Bq[:, 2])
+
+
 def label_condition(seq, B_jk):
     """``(iota, a, R)``: the mean transform of the field with the reference components ``B_jk`` at the quadrature
-    points with the radii of its domain, the numbers of the
+    points (:func:`mean_transform`) with the radii of its domain, the numbers of the
     condition ``(iota a / R)^2 >> kperp`` of the flux label. Along a surface of minor radius ``a`` the parallel
     conduction of the ``m = 1`` harmonic of the temperature goes as ``(iota / R)^2``, the perpendicular one as
     ``kperp / a^2``: the label is a flux function only when the first dominates (shearedE's vacuum about 1, W7-X 1e4,
-    Starlite 1e3 times ``kperp = 1e-6``).
-
-    ``iota = nfp int B . grad theta dV / int B . grad zeta dV``, one global ratio of the field's own components with
-    the logical angle ``theta``, the angle about the pole, as the iota loop's integrand
-    (:func:`mrx.relaxation.twist.iota_residual`) has it about the magnetic axis: after the start move of
-    ``--mesh.align`` the pole is the start field's axis. A field with no poloidal component, the vacuum of an
-    axisymmetric domain, has ``iota = 0`` whatever the label. ``R`` is the mean distance of the pole from the axis
-    of the torus, ``a = sqrt(V / (2 pi^2 R))`` from the volume ``V`` of the domain."""
-    Bq = jnp.asarray(B_jk)
-    iota = seq.nfp * jnp.sum(seq.quad.w * Bq[:, 1]) / jnp.sum(seq.quad.w * Bq[:, 2])
+    Starlite 1e3 times ``kperp = 1e-6``). ``R`` is the mean distance of the pole from the axis of the torus,
+    ``a = sqrt(V / (2 pi^2 R))`` from the volume ``V`` of the domain."""
+    iota = mean_transform(seq, B_jk)
     z, w_z = jnp.asarray(seq.quad.x_z), jnp.asarray(seq.quad.w_z)
     pole = jax.vmap(seq.map)(jnp.stack([jnp.zeros_like(z), jnp.zeros_like(z), z], axis=1))
     R = jnp.sum(w_z * jnp.hypot(pole[:, 0], pole[:, 1])) / jnp.sum(w_z)

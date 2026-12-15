@@ -18,7 +18,7 @@ built again after every ``set_geometry_from_map``.
 """
 from __future__ import annotations
 
-from typing import Optional
+import dataclasses
 
 import equinox as eqx
 import jax.numpy as jnp
@@ -41,20 +41,12 @@ class SequenceOperators(eqx.Module):
 
     # the atoms of M_k and L_k (mrx.metric_lumping): the norms of the
     # solves, the Laplacian preconditioners and every M^-1 inside an iteration
-    mass_lumping: Optional[dict] = None
-    laplacian_lumping: Optional[dict] = None
+    mass_lumping: dict
+    laplacian_lumping: dict
     # the preconditioners of the mass solves where they differ from the atoms (mrx.slab_mass for M_1, M_2)
-    mass_model: Optional[dict] = None
-    # the preconditioners of the co-closed stiffness solves where they differ from those of L_k (mrx.multigrid)
-    stiffness: Optional[dict] = None
+    mass_model: dict
     # the harmonic k-forms as rows, shape (n_vectors, n_k)
-    nullspaces: Optional[dict] = None
-
-
-def _replace(operators, field, value):
-    """A copy of ``operators`` with the dict ``field`` replaced by ``value``."""
-    return eqx.tree_at(lambda ops: getattr(ops, field), operators, value,
-                       is_leaf=lambda x: x is None or isinstance(x, dict))
+    nullspaces: dict
 
 
 def n_vectors(betti_numbers, k, dirichlet):
@@ -69,14 +61,14 @@ def n_vectors(betti_numbers, k, dirichlet):
 def init_nullspaces(seq, operators):
     """A copy of ``operators`` whose harmonic forms are all zero, with the shapes that
     ``seq.betti_numbers`` gives."""
-    return _replace(operators, "nullspaces", {
+    return dataclasses.replace(operators, nullspaces={
         (k, d): lift(jnp.zeros((n_vectors(seq.betti_numbers, k, d), seq.extraction[(k, d)].forward_shape[0])))
         for k in range(4) for d in (False, True)})
 
 
 def new_operators(seq) -> SequenceOperators:
     """An empty bundle for ``seq``, with no preconditioners and zero harmonic forms."""
-    return init_nullspaces(seq, SequenceOperators(mass_lumping={}, laplacian_lumping={}, mass_model={}, stiffness={},
+    return init_nullspaces(seq, SequenceOperators(mass_lumping={}, laplacian_lumping={}, mass_model={},
                                                   nullspaces={}))
 
 
@@ -84,14 +76,12 @@ def set_nullspace(operators, k, dirichlet, values):
     """A copy of ``operators`` with the harmonic forms of ``(k, dirichlet)`` replaced by ``values``."""
     spaces = dict(operators.nullspaces)
     spaces[(int(k), bool(dirichlet))] = values
-    return _replace(operators, "nullspaces", spaces)
+    return dataclasses.replace(operators, nullspaces=spaces)
 
 
 def _atom(operators, kind: str, k: int, dirichlet: bool):
     """The preconditioner of ``(k, dirichlet)`` in the bundle ``operators``, ``kind`` being ``'mass'`` or
     ``'laplacian'``."""
-    if operators is None:
-        raise ValueError("no operator bundle: call seq.build_preconditioners() after set_geometry_from_map")
     try:
         return getattr(operators, f"{kind}_lumping")[(int(k), bool(dirichlet))]
     except KeyError:
@@ -105,7 +95,7 @@ def _seq_atom(seq, kind: str, k: int):
     holds its fields on its parity views, so only those are solved on."""
     if seq.half_period and seq.parity is None:
         raise ValueError("a half-period sequence is solved on its parity views, seq.odd and seq.even")
-    return _atom(seq.operators, kind, k, seq.dirichlet)
+    return _atom(seq._require_operators(), kind, k, seq.dirichlet)
 
 
 def _harmonic(seq, k):
@@ -113,46 +103,26 @@ def _harmonic(seq, k):
     return seq._require_operators().nullspaces[(int(k), seq.dirichlet)]
 
 
-#: The preconditioners of the mass solves :func:`assemble_preconditioners` can build: the metric-lumping atom for
-#: every degree, or the zeta-slab model (:mod:`mrx.slab_mass`) for ``k = 1, 2`` and the atom for ``k = 0, 3`` (the
-#: default). A mass solve stops in the norm of its own preconditioner. The atoms stay the norms of the other solves
-#: and every ``M^{-1}`` inside an iteration either way.
-MASS_ATOMS = ("lumping", "slab")
-
-#: The Laplacian preconditioners :func:`assemble_preconditioners` can build: the metric-lumping atom for
-#: every degree, or in addition the geometric multigrid of ``S_2`` (:mod:`mrx.multigrid`) for the co-closed
-#: stiffness solves on the Dirichlet 2-forms.
-LAPLACIAN_ATOMS = ("lumping", "multigrid")
-
-
-def assemble_preconditioners(seq, operators, mass_atom="slab", laplacian_atom="lumping", degrees=(0, 1, 2, 3)):
+def assemble_preconditioners(seq, operators, degrees=(0, 1, 2, 3)):
     """A copy of ``operators`` with the mass and Laplacian preconditioners of the Dirichlet and the
-    free spaces of the form degrees ``degrees`` built for the installed geometry. ``mass_atom`` is one of
-    :data:`MASS_ATOMS` and ``laplacian_atom`` one of :data:`LAPLACIAN_ATOMS`. This needs at least two
-    radial elements (``n >= p + 2``)."""
+    free spaces of the form degrees ``degrees`` built for the installed geometry: the metric-lumping atoms of every
+    degree, and the zeta-slab model (:mod:`mrx.slab_mass`) for the mass solves of ``k = 1, 2``. A mass solve stops in
+    the norm of its own preconditioner. The atoms stay the norms of the other solves and every ``M^{-1}`` inside an
+    iteration. This needs at least two radial elements (``n >= p + 2``)."""
     from mrx.metric_lumping import MetricLumpingLaplacian, MetricLumpingMass   # imports this module
-    from mrx.multigrid import StiffnessMultigrid                                # imports this module
     from mrx.slab_mass import SlabMass                                          # imports this module
-    if mass_atom not in MASS_ATOMS:
-        raise ValueError(f"mass_atom must be one of {MASS_ATOMS}, not {mass_atom!r}")
-    if laplacian_atom not in LAPLACIAN_ATOMS:
-        raise ValueError(f"laplacian_atom must be one of {LAPLACIAN_ATOMS}, not {laplacian_atom!r}")
     views = [(k, view) for k in degrees for view in (seq.free, seq)]
     mass = dict(operators.mass_lumping)
     for k, view in views:
         mass[(k, view.dirichlet)] = MetricLumpingMass(view, k)
     # the Laplacian preconditioners are built using the mass atoms
-    operators = _replace(operators, "mass_lumping", mass)
-    if mass_atom == "slab":
-        operators = _replace(operators, "mass_model", {(k, view.dirichlet): SlabMass(view, operators, k)
-                                                       for k, view in views if k in (1, 2)})
+    operators = dataclasses.replace(operators, mass_lumping=mass,
+                                    mass_model={(k, view.dirichlet): SlabMass(view, k)
+                                                for k, view in views if k in (1, 2)})
     laplacian = dict(operators.laplacian_lumping)
     for k, view in views:
         laplacian[(k, view.dirichlet)] = MetricLumpingLaplacian(view, operators, k)
-    operators = _replace(operators, "laplacian_lumping", laplacian)
-    stiffness = ({(2, True): StiffnessMultigrid(seq, operators, 2)} if laplacian_atom == "multigrid" and 2 in degrees
-                 else {})
-    return _replace(operators, "stiffness", stiffness)
+    return dataclasses.replace(operators, laplacian_lumping=laplacian)
 
 
 def _mass_core(seq, k: int):
@@ -186,7 +156,7 @@ def _raw_incidence(seq, k: int):
 
 def _grad(seq, v, k: int, transpose: bool = False):
     """``G_k v``, the exterior derivative of the ``k``-form ``v``, or ``G_k^T v`` if ``transpose``."""
-    g = (seq.g0_grad, seq.g1_curl, seq.g2_div)[k][seq.dirichlet]
+    g = seq.polar_derivative[(k, seq.dirichlet)]
     return (g.T if transpose else g) @ v
 
 
@@ -253,8 +223,9 @@ def apply_laplacian_approx(seq, operators: SequenceOperators, v, k: int):
 
 def dual_norm(seq, k: int):
     """The norm ``sqrt(r^T P r)`` in which the solves measure a residual ``r`` of the ``k``-form
-    space of ``seq``, where ``P`` is the preconditioner of ``M_k``. It approximates the ``M_k^{-1}``
-    norm uniformly in the mesh size."""
+    space of ``seq``, where ``P`` is the mass atom of ``M_k`` (:class:`~mrx.metric_lumping.MetricLumpingMass`),
+    also for ``k = 1, 2``, whose mass solves the slab model preconditions. It approximates the ``M_k^{-1}`` norm
+    uniformly in the mesh size."""
     P = _seq_atom(seq, "mass", k).apply
 
     def norm(r):
@@ -296,7 +267,7 @@ def _mass_solve(seq, rhs, k: int, guess=None, tol=None, return_info: bool = Fals
     return (x, info) if return_info else x
 
 
-def _pair_loop(seq, k, eps, split, b, guess, vs, guess_lower=None):
+def _pair_loop(seq, k, eps, split, b, guess, vs):
     """Solve ``(eps M_k + L_k) x = b`` by repeated corrections until the true residual is small.
 
     The unknowns are ``x`` and ``w = M_{k-1}^{-1} G^T M_k x`` (``G = G_{k-1}``), and the residual is
@@ -309,7 +280,7 @@ def _pair_loop(seq, k, eps, split, b, guess, vs, guess_lower=None):
 
     ``split(r, rtol)`` must return ``(dx, dw, info)``, a solution of ``(eps M_k + L_k) dx = r`` to the relative
     residual ``rtol`` and its ``dw``. The kernel ``vs`` is removed from ``b`` and from the upper residual.
-    ``guess`` and ``guess_lower`` start ``x`` and ``w``. Returns ``(x, w, info)``.
+    ``guess`` starts ``x``, and ``w`` starts at zero. Returns ``(x, w, info)``.
     """
     n_k, n_l = seq.n(k), seq.n(k - 1)
     nu, P_lower = dual_norm(seq, k), _seq_atom(seq, "mass", k - 1).apply
@@ -340,18 +311,15 @@ def _pair_loop(seq, k, eps, split, b, guess, vs, guess_lower=None):
         return ds.concatenate([dx, dg + y]), info
 
     x0 = jnp.zeros(n_k) if guess is None else guess
-    w0 = jnp.zeros(n_l) if guess_lower is None else guess_lower
-    p0 = jnp.concatenate([x0, w0])
+    p0 = jnp.concatenate([x0, jnp.zeros(n_l)])
     b_packed = ds.concatenate([b, jnp.zeros(n_l)])
-    p, info = refine(None, solve, b_packed, x0=p0, tol=seq.tol, norm=norm,
-                     residual=residual, project=project)
+    p, info = refine(solve, b_packed, x0=p0, tol=seq.tol, norm=norm, residual=residual, project=project)
     return p[:n_k], p[n_k:], info
 
 
 def _stiffness_solve(seq, b, k: int, tol, guess=None):
     """``(x, info)`` with ``S_k x = b`` by conjugate gradients, harmonic forms removed, stopped on the residual in
-    :func:`dual_norm` at ``tol``. The preconditioner is that of ``L_k``, or the stiffness preconditioner where one
-    is built (the multigrid of :mod:`mrx.multigrid`).
+    :func:`dual_norm` at ``tol``. The preconditioner is that of ``L_k``.
 
     ``S_k`` is singular on the closed forms, so ``x`` is fixed only up to a closed form and only ``G_k x`` is
     determined. Conjugate gradients converge on the singular system only as far as ``b`` is consistent, in the
@@ -359,11 +327,9 @@ def _stiffness_solve(seq, b, k: int, tol, guess=None):
     left and then diverge, so the callers inside the Hodge split and the exact part make it consistent to below
     their tolerance (:func:`_gauge`, :func:`_hodge_split`).
     """
-    atom = _seq_atom(seq, "laplacian", k)
-    stiffness, key = seq.operators.stiffness, (int(k), seq.dirichlet)
     return solve_singular_cg(
         lambda v: _stiffness(seq, v, k), b, _harmonic(seq, k),
-        precond_matvec=(stiffness[key] if key in stiffness else atom).apply,
+        precond_matvec=_seq_atom(seq, "laplacian", k).apply,
         mass_matvec=lambda v: _mass(seq, v, k),
         x0=guess,
         tol=tol,
@@ -445,7 +411,7 @@ def _lower_solve(seq, k: int, solve, apply, c, rtol, target, consistent=None):
 
 
 @eqx.filter_jit
-def _hodge_split(seq, b, k, guess, delta=None, guess_lower=None):
+def _hodge_split(seq, b, k, guess, delta=None):
     """``(x, w, info)`` with ``(delta M_k + L_k) x = b`` by three symmetric solves, k = 1, 2, 3, and
     ``w = M_{k-1}^{-1} G^T M_k x`` (``G = G_{k-1}``). For k = 3 ``w`` is the ``sigma`` of the mixed form
     ``G_2 sigma = M_3^{-1} b``, the part of a 2-form that the Leray projection removes.
@@ -518,9 +484,9 @@ def _hodge_split(seq, b, k, guess, delta=None, guess_lower=None):
         return lift(x_perp) + _grad(seq, a, k - 1), w, _merge_info(_merge_info(info, info_x), info_a)
 
     if delta is None:
-        return _pair_loop(seq, k, 0.0, split, b, guess, _harmonic(seq, k), guess_lower)
+        return _pair_loop(seq, k, 0.0, split, b, guess, _harmonic(seq, k))
     # the shifted operator is positive definite, so there is no kernel to remove
-    return _pair_loop(seq, k, delta, split, b, guess, jnp.zeros((0, seq.n(k))), guess_lower)
+    return _pair_loop(seq, k, delta, split, b, guess, jnp.zeros((0, seq.n(k))))
 
 
 @eqx.filter_jit

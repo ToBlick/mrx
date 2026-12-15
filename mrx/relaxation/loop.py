@@ -33,11 +33,12 @@ from mrx.derham_sequence import DeRhamSequence
 from mrx.precision import DTYPE, inner, lift
 from mrx.relaxation.merit import STALL_FACTOR, merit, stalled
 from mrx.relaxation.newton import (NEWTON_MASS_SOLVE_TOL, NEWTON_MAXITER, NEWTON_PENALTY, NEWTON_TOL,
-                                   newton_direction, target_direction, target_rows)
+                                   target_direction, target_rows)
 from mrx.relaxation.physics import (compute_divergence_norm, compute_helicity, current, electric_field,
                                    induction_field, resistive_step)
 from mrx.relaxation.shells import Shells
 from mrx.relaxation.twist import Slips
+from mrx.spline_bases import breakpoints
 from mrx.timings import compile_seconds
 
 
@@ -154,12 +155,13 @@ class TimeStepper(eqx.Module):
 
     The force is ``F = curl a + c h``, the divergence-free part of ``J x H`` (``H = Pi_1 B``,
     :func:`mrx.relaxation.physics.induction_field`) computed from a vector potential
-    ``a`` (one 1-form Laplacian solve) and the harmonic 2-forms ``h``, with no pressure solve.
+    ``a`` (one 1-form stiffness solve, ``S_1 a = curl^T (J x H)``) and the harmonic 2-forms ``h``, with no pressure
+    solve.
     With ``newton=True`` the velocity ``u`` is the Gauss-Newton direction ``curl a + c h``
     (:func:`mrx.relaxation.newton.target_direction`), with ``c`` the amplitude of the harmonic flow, controlled by
     ``newton_penalty``, ``newton_tol``, ``newton_maxiter`` and ``newton_mass_solve_tol``, the tolerance of the mass
-    solves inside its operator. With stellarator symmetry the flows hold no ``h`` and the direction is
-    :func:`mrx.relaxation.newton.newton_direction`, ``curl a`` alone.
+    solves inside its operator. With stellarator symmetry the flows hold no ``h`` and the direction is ``curl a``
+    alone.
     Otherwise ``u`` is the smoothed force ``(M_2 + mu L_2)^-1 M_2 F`` with ``mu = SMOOTHING_C h_r^2``, where ``M_2`` is the
     2-form mass matrix and ``L_2`` the 2-form Laplacian. The step length ``dt`` minimises the energy along the increment
     ``curl Pi_1(u x H_n)``, for Newton at most 1, the full Newton step. The field is carried for that time by
@@ -190,7 +192,7 @@ class TimeStepper(eqx.Module):
     newton_mass_solve_tol: float = eqx.field(static=True, default=NEWTON_MASS_SOLVE_TOL)
     resistivity: float = 0.0
     resistive_reference: Optional[jnp.ndarray] = None
-    velocity_smoothing_scale: float = None
+    velocity_smoothing_scale: jnp.ndarray = None
     cfl_weights: jnp.ndarray = None
     harmonic: jnp.ndarray = None
     harmonic_norm_sq: jnp.ndarray = None
@@ -206,7 +208,7 @@ class TimeStepper(eqx.Module):
         hs = even.nullspace(2)
         self.harmonic = hs
         self.harmonic_norm_sq = jnp.asarray([h @ (even.M[2] @ h) for h in hs], dtype=float)
-        if not isinstance(self.harmonic_norm_sq, jax.core.Tracer) and bool((self.harmonic_norm_sq <= 0).any()):
+        if bool((self.harmonic_norm_sq <= 0).any()):
             raise ValueError("the harmonic 2-forms of the sequence are zero: run mrx.nullspace.compute_nullspaces "
                              "before building the TimeStepper")
         # device scalars, not Python floats: a new geometry's h_r must not recompile the chunk
@@ -273,12 +275,20 @@ class TimeStepper(eqx.Module):
         harmonic = self.harmonic_flows
         J, JxB_dual = self._lorentz(B, w.J)
         F, MF, a_F = self._force(JxB_dual, w.a_F)
-        if self.newton and (harmonic is not None or self.shells is not None or self.slips is not None):
-            # along the shells the gradient part of the load counts: the slope is <J x H, u> plus the targets' work
-            # c . g_p and d . g, less the energy's own rate (B, T d) along the slips, not <F, u>
+        if self.newton:
+            # the Newton system sees the force through curl^T, which annihilates its gradient part exactly, and
+            # through the harmonic rows, so it takes the unprojected load
             u, a, newton_it, c_h, c, d, dB_slip, rows = target_direction(
                 seq, B, JxB_dual, w.a, harmonic, self.shells, self.slips, self.newton_penalty, self.newton_tol,
                 self.newton_maxiter, self.newton_mass_solve_tol)
+        else:
+            u, a, newton_it = self._smooth(F, a_F), a_F, jnp.int32(0)    # u the smoothed force
+        Mu = even.M[2] @ u
+        if self.shells is None and self.slips is None:
+            slope = F @ Mu
+        else:
+            # along the shells the gradient part of the load counts: the slope is <J x H, u> plus the targets' work
+            # c . g_p and d . g, less the energy's own rate (B, T d) along the slips, not <F, u>
             if self.shells is not None:
                 work = c @ self.shells.g_p
             if self.slips is not None:
@@ -286,17 +296,6 @@ class TimeStepper(eqx.Module):
             slope = u @ JxB_dual + work
             if self.slips is not None:
                 slope = slope - dB_slip @ (odd.M[2] @ B)
-        elif self.newton:
-            # the Newton system and dt* see the force only through curl^T, which annihilates the gradient part
-            # exactly, and the force has no harmonic part, so they take the unprojected load. F is formed for the
-            # residual only.
-            u, a, newton_it, rows = newton_direction(seq, B, JxB_dual, w.a, self.newton_penalty, self.newton_tol,
-                                                     self.newton_maxiter, self.newton_mass_solve_tol)
-        else:
-            u, a, newton_it = self._smooth(F, a_F), a_F, jnp.int32(0)    # u the smoothed force
-        Mu = even.M[2] @ u
-        if self.shells is None and self.slips is None:
-            slope = F @ Mu
         u_jk = even.evaluate_at_quadrature(u, 2)
         cfl_max = jnp.max(jnp.abs(u_jk) * self.cfl_weights)
         F_h = c_h_norm = 0.0
@@ -479,8 +478,8 @@ def write_checkpoint(path: str, state: State, step: int, seq: DeRhamSequence) ->
         fh.attrs["theta_counts"] = _theta_counts(seq)
         fh.attrs["map_theta"] = int(seq.map_theta)
         fh.attrs["axis_order"] = int(seq.axis_order)
-        for name, bp in zip(_AXES, _breakpoints(seq)):
-            fh.attrs[f"knots_{name}"] = bp
+        for name, b in zip(_AXES, seq.basis_0.bases[0].bases):
+            fh.attrs[f"knots_{name}"] = breakpoints(b)
         for keypath, leaf in leaves:
             fh.create_dataset(jax.tree_util.keystr(keypath).lstrip("."), data=np.asarray(leaf))
 
@@ -488,35 +487,33 @@ def write_checkpoint(path: str, state: State, step: int, seq: DeRhamSequence) ->
 _AXES = ("r", "theta", "zeta")
 
 
-def _breakpoints(seq):
-    """The breakpoints of the three axes of ``seq``, as stored in a checkpoint."""
-    Ts = (np.asarray(b.T, dtype=np.float64) for b in seq.basis_0.bases[0].bases)
-    return [np.unique(T[(T >= 0.0) & (T <= 1.0)]) for T in Ts]
-
-
 def _theta_counts(seq):
     """The theta count of every primal radial basis function of ``seq``, ``n_theta`` on each ring of a uniform space."""
     return np.asarray(seq.theta_counts or (seq.ns[1],) * seq.ns[0], dtype=np.int64)
 
 
+def _discretisation(a):
+    """``(ns, p, nfp, symmetry, graded, map_theta, axis_order)`` of the checkpoint attributes ``a``. A checkpoint
+    written before the graded flag was stored is on a uniform space, one written before ``map_theta`` was stored has
+    the map on ``n_theta`` cells, one written before ``axis_order`` was stored has axis order 1."""
+    return (tuple(int(v) for v in a["resolution"]), int(a["degree"]), int(a["nfp"]), str(a["symmetry"]),
+            bool(a.get("graded", False)), int(a.get("map_theta", a["resolution"][1])), int(a.get("axis_order", 1)))
+
+
 def checkpoint_attrs(path: str) -> dict:
     """Return the discretisation stored in a checkpoint as :func:`mrx.geometry.build_sequence` keywords (``ns``,
-    ``p``, ``knots``, ``symmetry``, ``graded``, ``map_theta``, ``axis_order``), together with ``nfp`` and ``step``.
-    A checkpoint written before the graded flag was stored is on a uniform space, one written before ``map_theta`` was
-    stored has the map on ``n_theta`` cells, one written before ``axis_order`` was stored has axis order 1."""
+    ``p``, ``knots``, ``symmetry``, ``graded``, ``map_theta``, ``axis_order``), together with ``nfp`` and ``step``."""
     with h5py.File(path, "r") as fh:
         a = dict(fh.attrs)
 
-    def breakpoints(name):
+    def knots(name):
         # a uniform axis returns None, because explicit angular knots would switch the half-period reduction off
         bp = np.asarray(a[f"knots_{name}"], dtype=np.float64)
         return None if np.allclose(bp, np.linspace(0.0, 1.0, bp.size)) else [float(v) for v in bp]
 
-    return dict(ns=tuple(int(v) for v in a["resolution"]), p=int(a["degree"]),
-                knots=[breakpoints(name) for name in _AXES],
-                symmetry=str(a["symmetry"]), graded=bool(a.get("graded", False)),
-                map_theta=int(a.get("map_theta", a["resolution"][1])), axis_order=int(a.get("axis_order", 1)),
-                nfp=int(a["nfp"]), step=int(a["step"]))
+    ns, p, nfp, symmetry, graded, map_theta, axis_order = _discretisation(a)
+    return dict(ns=ns, p=p, knots=[knots(name) for name in _AXES], symmetry=symmetry, graded=graded,
+                map_theta=map_theta, axis_order=axis_order, nfp=nfp, step=int(a["step"]))
 
 
 def check_checkpoint(path: str, seq: DeRhamSequence) -> None:
@@ -527,11 +524,11 @@ def check_checkpoint(path: str, seq: DeRhamSequence) -> None:
     other."""
     with h5py.File(path, "r") as fh:
         a = dict(fh.attrs)
-    stored = (tuple(int(v) for v in a["resolution"]), int(a["degree"]), int(a["nfp"]), str(a["symmetry"]),
-              bool(a.get("graded", False)), int(a.get("map_theta", a["resolution"][1])), int(a.get("axis_order", 1)))
+    stored = _discretisation(a)
     # a float32 sequence holds its breakpoints rounded to float32, so the two precisions agree to that spacing
     same_knots = all(np.allclose(a[f"knots_{name}"], bp, rtol=0.0, atol=np.finfo(np.float32).eps)
-                     if a[f"knots_{name}"].shape == bp.shape else False for name, bp in zip(_AXES, _breakpoints(seq)))
+                     if a[f"knots_{name}"].shape == bp.shape else False
+                     for name, bp in zip(_AXES, map(breakpoints, seq.basis_0.bases[0].bases)))
     counts, stored_counts = _theta_counts(seq), a.get("theta_counts")
     same_counts = stored_counts is None or np.array_equal(stored_counts, counts)
     graded = seq.theta_counts is not None
@@ -766,8 +763,8 @@ def print_summary(res: RelaxResult, ts: TimeStepper) -> None:
     print(f"    residual {resid[0]:.4e} -> {resid[-1]:.4e}  (mean over the last chunk of "
           f"{res.chunk} steps {resid[-res.chunk:].mean():.4e}, min {resid.min():.4e})")
     print(f"    best state: step {int(res.state.best.step)}, residual {float(res.state.best.resid):.4e}")
-    print(f"    |{name} - dE_ls| / E0 (the velocity's gradient part against grad p): median {np.median(ident):.3e}"
-          f"  max {ident.max():.3e}")
+    print(f"    |{name} - dE_ls| / E0 (the line search's model error and the substeps' error): "
+          f"median {np.median(ident):.3e}  max {ident.max():.3e}")
     print(f"    {'W' if name == 'dW' else 'energy'} increases on {int((dE > 0).sum())}/{n} steps,  "
           f"||div B|| max {max(tr['div']):.3e},  "
           f"||J||/||B|| {q['JoverB'][0]:.4e} -> {q['JoverB'][-1]:.4e}")

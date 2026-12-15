@@ -16,8 +16,9 @@ Field lines are integrated in logical coordinates with the toroidal angle zeta a
 :math:`\hat B` are the contravariant components of the field in logical coordinates. This is only valid while
 :math:`\hat B^\zeta` keeps one sign, which :func:`require_zeta_parameterisation` checks before any tracing.
 
-The tracer is compiled once per sequence and number of steps per period. Tracing another field on the same
-sequence, or the same sequence after a new geometry, reuses the compiled tracer. :func:`poincare_many` traces
+The tracer is compiled once per spline basis (its numbers of splines, degrees and types) and number of steps per
+period. Tracing another field on the same sequence, or the same sequence after a new geometry, reuses the compiled
+tracer. :func:`poincare_many` traces
 several fields and all their lines in one batch (see "The batched trace" below), which :func:`poincare` and
 :func:`trace_archive` use.
 """
@@ -25,14 +26,16 @@ from __future__ import annotations
 
 import time
 from fractions import Fraction
-from functools import lru_cache, partial, reduce
+from dataclasses import dataclass
+from functools import partial, reduce
 from math import gcd
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mrx.differential_forms import DiscreteFunction, Pushforward
+from mrx.differential_forms import DifferentialForm, Pushforward
+from mrx.equilibria import cylindrical_frame
 from mrx.relaxation.physics import compute_force
 
 TWO_PI = 2.0 * jnp.pi
@@ -66,49 +69,61 @@ DRIFT_PERIODS, DRIFT_LINES = 64, 8
 # The field
 # ---------------------------------------------------------------------------
 
+@dataclass(frozen=True)
+class _SplineForm:
+    r"""The values ``(x, coef) ->`` :math:`\hat f(x)` of a discrete ``k``-form at the logical point ``x``, the
+    logical components on the tensor-product spline basis with ``ns`` splines of the degrees ``ps`` and the types
+    ``types`` on the three axes (:class:`mrx.differential_forms.DifferentialForm`). ``coef`` holds the arrays of
+    the form, the knots of the three axes and the coefficient grids (:func:`_form_coefficients`). The object holds
+    the structure alone and compares by value, so a jitted function that takes it as a static argument compiles once
+    per structure and takes the knots and the coefficients of every form as arguments."""
+    k: int
+    ns: tuple
+    ps: tuple
+    types: tuple
+
+    def __call__(self, x, coef):
+        knots, blocks = coef
+        return DifferentialForm(self.k, self.ns, self.ps, self.types, knots).contract(blocks, x)
+
+
+def _form_coefficients(basis, E, dof):
+    """``(form, coef)`` of the DoFs ``dof`` of a space with the extraction ``E`` on the form basis ``basis``: the
+    :class:`_SplineForm` of the basis and its arrays, the knots and the spline coefficient grids
+    ``basis.raw_blocks(E.T @ dof)``."""
+    Lambda = basis.Lambda
+    form = _SplineForm(basis.k, tuple(b.n for b in Lambda), tuple(b.p for b in Lambda), tuple(basis.types))
+    return form, (tuple(b.T for b in Lambda), basis.raw_blocks(E.T @ dof))
+
+
 def logical_field(seq, dof):
-    r"""The function ``(x, dof) ->`` :math:`\hat B(x)`, the logical contravariant components of the 2-form with
-    coefficients ``dof`` at the logical point ``x``. This is the field-line direction in logical space. ``dof`` is
-    a Dirichlet 2-form or, with a flux through the wall, a free one (``seq.odd.free``), told apart by its length.
-    The function does not depend on the geometry, and the same sequence and space always return the same function
-    object, so the compiled tracer is reused.
-
-    Each call extracts the spline coefficients from ``dof`` (a sparse product over the whole field). The tracer
-    instead takes them once per field, ``field.coefficients(dof)``, and evaluates ``field.at(x, coefficients)``,
-    the local spline sum alone, which is the same for both spaces."""
+    r"""``(field, coef)``: the field-line direction in logical space, :math:`\hat B(x) =` ``field(x, coef)``, the
+    logical contravariant components of the 2-form with the DoFs ``dof`` at the logical point ``x``
+    (:func:`_form_coefficients`). ``dof`` is a Dirichlet 2-form or, with a flux through the wall, a free one
+    (``seq.odd.free``), told apart by its length. ``field`` depends only on the structure of the spline basis, the
+    same for both spaces and for every geometry, so one compiled tracer serves every field of the sequence.
+    ``coef`` is taken once per field, a sparse product over the whole field, and the tracer evaluates the local
+    spline sum alone."""
     odd = seq.odd
-    return _logical_field(odd, jnp.shape(dof)[0] == odd.free.n(2))     # cached per view and space
-
-
-@lru_cache(maxsize=None)
-def _logical_field(odd, free):
-    basis, extraction = odd.basis_2, (odd.free if free else odd).E(2)
-
-    def field(x, dof):
-        return DiscreteFunction(dof, basis, extraction)(x)
-
-    def coefficients(dof):
-        return basis.raw_blocks(extraction.T @ dof)
-
-    def at(x, coef):
-        return basis.contract(coef, x)
-    field.coefficients, field.at = coefficients, at
-    return field
+    E = (odd.free if jnp.shape(dof)[0] == odd.free.n(2) else odd).E(2)
+    return _form_coefficients(odd.basis_2, E, dof)
 
 
 @partial(jax.jit, static_argnames=("field",))
-def _field_values(field, dof, x):
-    return jax.vmap(field, (0, None))(x, dof)
+def field_values(field, coef, x):
+    """``field(x, coef)`` at the points ``x`` ``(n, 3)``, for a ``field`` of :func:`logical_field`."""
+    return jax.vmap(field, (0, None))(x, coef)
 
 
-def require_zeta_parameterisation(field, dof, name="field"):
-    """Check that zeta can serve as the time variable of the field lines and return the range ``(lo, hi)`` of
+def require_zeta_parameterisation(field, coef, name="field"):
+    """Check that zeta can serve as the time variable of the lines of the field ``(field, coef)`` of
+    :func:`logical_field` and return the range ``(lo, hi)`` of
     ``B^zeta/|B|`` over 4096 random interior points. Raises ``ValueError`` if this ratio changes sign or comes
     within :data:`BZETA_MIN_FRACTION` of zero. Traced anyway, such a field would give a section that looks
     chaotic."""
     x = jax.random.uniform(jax.random.PRNGKey(23), (4096, 3))
     x = x.at[:, 0].multiply(0.96).at[:, 0].add(0.02)       # r in [0.02, 0.98]: off the polar axis and off r = 1
-    b = _field_values(field, jnp.asarray(dof), x)
+    b = field_values(field, coef, x)
     frac = b[:, 2] / jnp.linalg.norm(b, axis=1)
     lo, hi = float(jnp.min(frac)), float(jnp.max(frac))
     absmin = float(jnp.min(jnp.abs(frac)))
@@ -132,20 +147,21 @@ def to_polar(uv):
     return jnp.sqrt(uv[..., 0] ** 2 + uv[..., 1] ** 2), jnp.arctan2(uv[..., 1], uv[..., 0]) / TWO_PI % 1.0
 
 
-def cross_section_rhs(field):
-    """The field-line equation ``(zeta, y, coef) -> dy/dzeta`` in the ``(u, v)`` chart, with ``coef`` the field's
-    spline coefficients (``field.coefficients(dof)``, taken once per field). A line stops moving once it reaches
-    :data:`R_MAX`, which means it has left the domain and is reported as lost."""
-    at = getattr(field, "at", field)                # a plain function (x, dof) -> B works too, coef = dof
+def chart_velocity(r, theta, dr, dtheta):
+    """The velocity ``(u', v')`` in the chart of :func:`to_uv` of a point at ``(r, theta)`` that moves with the
+    logical velocity ``(r', theta') = (dr, dtheta)``."""
+    c, s = jnp.cos(TWO_PI * theta), jnp.sin(TWO_PI * theta)
+    return jnp.array([c * dr - TWO_PI * r * s * dtheta, s * dr + TWO_PI * r * c * dtheta])
 
+
+def cross_section_rhs(field):
+    """The field-line equation ``(zeta, y, coef) -> dy/dzeta`` in the ``(u, v)`` chart of a field ``(field, coef)``
+    of :func:`logical_field`. A line stops moving once it reaches :data:`R_MAX`, which means it has left the domain
+    and is reported as lost."""
     def rhs(zeta, y, coef):
         r, theta = to_polar(y)
-        b = at(jnp.array([r, theta, zeta % 1.0]), coef)
-        dr, dtheta = b[0] / b[2], b[1] / b[2]
-        c, s = jnp.cos(TWO_PI * theta), jnp.sin(TWO_PI * theta)
-        du = c * dr - TWO_PI * r * s * dtheta
-        dv = s * dr + TWO_PI * r * c * dtheta
-        return jnp.where(r < R_MAX, jnp.array([du, dv]), jnp.zeros(2))
+        b = field(jnp.array([r, theta, zeta % 1.0]), coef)
+        return jnp.where(r < R_MAX, chart_velocity(r, theta, b[0] / b[2], b[1] / b[2]), jnp.zeros(2))
     return rhs
 
 
@@ -179,31 +195,16 @@ def _tsit5_step(rhs, t, y, h, args):
     return y + h * sum(b * kj for b, kj in zip(_TSIT5_B, k))
 
 
-@partial(jax.jit, static_argnames=("field", "n_periods", "steps_per_period"))
-def trace(field, dof, seeds, n_periods, steps_per_period, direction=1):
-    """Trace field lines from the logical points ``seeds`` (rows ``(r, theta)`` at ``zeta = 0``) over
-    ``n_periods`` field periods with ``steps_per_period`` fixed steps per period, towards increasing ``zeta``
-    (``direction = 1``) or decreasing (``-1``).
-
-    Returns the ``(u, v)`` position after every step, shape ``(n_seeds, n_periods * steps_per_period + 1, 2)``.
-    Changing ``n_periods`` or ``steps_per_period`` compiles a new tracer."""
-    return _trace_saved(field, _coefficients(field, dof), to_uv(seeds[:, 0], seeds[:, 1]), n_periods,
-                        steps_per_period, direction)
-
-
-def _coefficients(field, dof):
-    """The spline coefficients the tracer evaluates ``field`` with: ``field.coefficients(dof)`` for a field of
-    :func:`logical_field`, ``dof`` itself for a plain function ``(x, dof) -> B``."""
-    return field.coefficients(dof) if hasattr(field, "coefficients") else dof
-
-
-def _trace_saved(field, coef, uv0, n_periods, steps_per_period, direction):
-    """:func:`trace` from the field's spline coefficients ``coef`` and the ``(u, v)`` starts ``uv0``."""
+def _trace_saved(field, coef, uv0, n_periods, steps_per_period):
+    """The ``(u, v)`` position after every step of the field lines from the starts ``uv0`` at ``zeta = 0``, traced
+    towards increasing ``zeta`` over ``n_periods`` field periods with ``steps_per_period`` fixed steps per period,
+    shape ``(n_lines, n_periods * steps_per_period + 1, 2)``. ``coef`` are the field's arrays
+    (:func:`logical_field`)."""
     rhs = cross_section_rhs(field)
-    h = direction / steps_per_period
+    h = 1 / steps_per_period
 
     def step(y, i):
-        y = _tsit5_step(rhs, direction * i / steps_per_period, y, h, coef)
+        y = _tsit5_step(rhs, i / steps_per_period, y, h, coef)
         return y, y
 
     def one(y0):
@@ -217,7 +218,7 @@ def _trace_saved(field, coef, uv0, n_periods, steps_per_period, direction):
 def _trace_saved_many(field, coefs, uv0, n_periods, steps_per_period):
     """:func:`_trace_saved` forwards for several fields at once: ``coefs`` stacked on a leading axis, ``uv0``
     ``(fields, lines, 2)``."""
-    return jax.vmap(lambda c, u: _trace_saved(field, c, u, n_periods, steps_per_period, 1))(coefs, uv0)
+    return jax.vmap(lambda c, u: _trace_saved(field, c, u, n_periods, steps_per_period))(coefs, uv0)
 
 
 # ---------------------------------------------------------------------------
@@ -251,7 +252,7 @@ def _reduced_trace(field, coefs, uv0, direction, track, n_saves, n_periods, step
                    planes=(), n_cross=0):
     """Trace the lines of several fields at once and keep only what the section needs.
 
-    ``coefs`` are the fields' spline coefficients (``field.coefficients``) stacked on a leading axis, ``uv0``
+    ``coefs`` are the fields' arrays (:func:`logical_field`) stacked on a leading axis, ``uv0``
     ``(fields, lines, 2)`` the starts in the ``(u, v)`` chart at ``zeta = 0``, ``direction`` ``(lines,)`` +1 or -1
     per line, ``track`` ``(fields, steps_per_period, 2)`` the magnetic axis at every step of a period, about which
     the winding is counted, and ``n_saves`` ``(lines,)`` the number of steps, the start included, over which each
@@ -463,7 +464,6 @@ def _on_step_ends(seq, sections):
     """Whether the crossings of the ``sections`` (``"zeta"`` or ``"phi"``) are states at the ends of steps: always
     for ``"zeta"``, and for ``"phi"`` on a map whose sections ``zeta = const`` are the planes ``phi = const``. That
     is a map in the cylindrical frame with ``X3 = 0``, the map of every file but a GVEC state with its own frame."""
-    from mrx.equilibria import cylindrical_frame  # noqa: PLC0415  (imports the diagnostics' users)
     Phi = seq.map
     planes_of_phi = (np.array_equal(np.asarray(Phi.frame), cylindrical_frame(Phi.frame.shape[2]))
                      and not np.asarray(Phi.raw_X3).any())
@@ -513,20 +513,18 @@ def _seeds_many(field, coefs, n_lines, steps_per_period, seed):
     :func:`_reduced_trace` is counted about it."""
     n_fields = jax.tree.leaves(coefs)[0].shape[0]
     S = steps_per_period
-    probe = jnp.array([[R_AXIS, 0.0], [R_EDGE, 0.0]])
-    ys = _trace_saved_many(field, coefs, jnp.broadcast_to(to_uv(probe[:, 0], probe[:, 1]), (n_fields, 2, 2)),
-                           PROBE_PERIODS, S)
+    start = jnp.broadcast_to(to_uv(jnp.full(1, R_AXIS), jnp.zeros(1)), (n_fields, 1, 2))
+    ys = _trace_saved_many(field, coefs, start, PROBE_PERIODS, S)
     centre = jnp.mean(ys[:, 0, ::S], axis=1)                                          # (fields, 2)
-    first = jnp.stack(to_polar(centre + jnp.array([R_AXIS, 0.0])), axis=-1)            # (fields, 2)
-    probe2 = jnp.stack([first, jnp.broadcast_to(jnp.array([R_EDGE, 0.0]), first.shape)], axis=1)
-    ys = _trace_saved_many(field, coefs, to_uv(probe2[..., 0], probe2[..., 1]), PROBE_PERIODS, S)
+    first = jnp.stack(to_polar(centre + jnp.array([R_AXIS, 0.0])), axis=-1)[:, None]   # (fields, 1, 2)
+    ys = _trace_saved_many(field, coefs, to_uv(first[..., 0], first[..., 1]), PROBE_PERIODS, S)
     centre = jnp.mean(ys[:, 0, ::S], axis=1)
     track = jnp.mean(ys[:, 0, :-1].reshape(n_fields, -1, S, 2), axis=1)
     thetas = jax.random.uniform(jax.random.PRNGKey(seed), (n_lines,))
     edge = to_uv(R_EDGE, thetas)
     t = jnp.linspace(T_MIN, 1.0, n_lines)[None, :, None]
     uv = centre[:, None, :] + t * (edge[None] - centre[:, None, :])
-    return jnp.concatenate([probe2[:, :1], jnp.stack(to_polar(uv), axis=-1)], axis=1), track
+    return jnp.concatenate([first, jnp.stack(to_polar(uv), axis=-1)], axis=1), track
 
 
 def _rates_iota(rates, nfp):
@@ -535,6 +533,17 @@ def _rates_iota(rates, nfp):
     iota(second half)|``, which is small only on lines that have an iota."""
     r = np.abs(np.asarray(rates)) * nfp
     return r[:, 0], np.abs(r[:, 1] - r[:, 2])
+
+
+def _lines(rates, esc, periods, steps_per_period, nfp, seed_r, sections):
+    """The per-line entries of a result of :func:`poincare` for lines traced over ``periods`` periods: their winding
+    rates ``rates`` (:func:`_reduced_trace`), the step ``esc`` at which they left the domain (clipped to one past the
+    trace), the logical radii ``seed_r`` of their seeds and their ``sections``."""
+    iota, conv = _rates_iota(rates, nfp)
+    keep = esc > periods * steps_per_period
+    chaotic = conv > CHAOS_TOL_PER_PERIOD / periods
+    return {"iota": iota, "seed_r": seed_r, "keep": keep, "chaotic": chaotic, "shown": keep & ~chaotic,
+            "escape_period": np.where(keep, np.inf, esc / steps_per_period), "sections": sections}
 
 
 def _step_end_crossings(rec, steps_per_period, planes, offsets, n_cross, direction):
@@ -590,10 +599,13 @@ def _batch_sections(seq, sections, crossings, escape, steps_per_period, directio
     return out
 
 
-def poincare(seq, dof, *, lines=160, periods=400, planes=5, seed=0, name="field", reseed=0, padding=None,
-             sections="phi", min_steps=MIN_STEPS_PER_PERIOD):
+def poincare(seq, dof, *, name="field", **options):
     """The Poincare sections of the field given by the 2-form ``dof`` on ``seq``, a Dirichlet 2-form or, with a flux
     through the wall, a free one (:func:`logical_field`). The lines of a free one can leave through the wall.
+
+    The ``options`` are the keywords ``lines``, ``periods``, ``planes``, ``seed``, ``reseed``, ``padding``,
+    ``sections`` and ``min_steps`` of :func:`poincare_many`, whose signature holds their defaults. They are described
+    here.
 
     ``lines`` field lines (:func:`_seeds_many`) are traced for ``periods`` field periods with at least ``min_steps``
     steps per period and cut at the ``planes`` (a count or the planes themselves, see :func:`planes_for`).
@@ -628,8 +640,7 @@ def poincare(seq, dof, *, lines=160, periods=400, planes=5, seed=0, name="field"
     * ``steps`` (per period), ``nfp``, ``bz_over_b`` (the range of ``B^zeta/|B|``) and ``walltime`` (seconds of
       the main trace).
     """
-    return poincare_many(seq, [dof], lines=lines, periods=periods, planes=planes, seed=seed, names=[name],
-                         reseed=reseed, padding=padding, sections=sections, min_steps=min_steps)[0]
+    return poincare_many(seq, [dof], names=[name], **options)[0]
 
 
 def poincare_many(seq, dofs, *, lines=160, periods=400, planes=5, seed=0, names=None, reseed=0, padding=None,
@@ -650,13 +661,13 @@ def poincare_many(seq, dofs, *, lines=160, periods=400, planes=5, seed=0, names=
                                          seed=seed, names=names[a:a + group], reseed=reseed, padding=padding,
                                          sections=sections, min_steps=min_steps)]
     fields = [logical_field(seq, d) for d in dofs]
-    field, nfp = fields[0], seq.nfp       # the trace evaluates field.at, the same for both spaces
+    field, nfp = fields[0][0], seq.nfp       # the same for both spaces
     planes = planes_for(seq, planes)
     S = steps_for(planes, min_steps)
     offsets = _record_offsets(planes, S)
     planar = _on_step_ends(seq, sections)
-    bz = [require_zeta_parameterisation(fd, d, n) for fd, d, n in zip(fields, dofs, names)]
-    coefs = jax.tree.map(lambda *a: jnp.stack(a), *[fd.coefficients(d) for fd, d in zip(fields, dofs)])
+    bz = [require_zeta_parameterisation(field, c, n) for (_, c), n in zip(fields, names)]
+    coefs = jax.tree.map(lambda *a: jnp.stack(a), *[c for _, c in fields])
     n_fields = len(dofs)
     seeds, track = _seeds_many(field, coefs, lines, S, seed)
 
@@ -720,10 +731,6 @@ def poincare_many(seq, dofs, *, lines=160, periods=400, planes=5, seed=0, names=
         s_f = jnp.concatenate([seeds[f]] + [ro[0][f] for ro in mine])
         rates_f = jnp.concatenate([rates[f, :lines + 1]] + [ro[2][f] for ro in mine])
         esc_f = np.minimum(np.concatenate([esc[f, :lines + 1]] + [ro[3][f] for ro in mine]), lim + 1)
-        escaped = esc_f <= lim
-        iota, conv = _rates_iota(rates_f, nfp)
-        chaotic = conv > CHAOS_TOL_PER_PERIOD / periods
-        keep = ~escaped[1:]
         main = slice(0, lines + 1)
         parts = [crossings(f, rows(rec, f, main, periods), rows(brackets, f, main), rows(reached, f, main),
                            periods - 1, 1)]
@@ -733,11 +740,9 @@ def poincare_many(seq, dofs, *, lines=160, periods=400, planes=5, seed=0, names=
         cr = {plane: tuple(jnp.concatenate([p[plane][c] for p in parts])[1:] for c in (0, 1)) for plane in planes}
         axis = {plane: (parts[0][plane][0][0], parts[0][plane][1][0]) for plane in planes}
         secs = cut(cr, esc_f[1:], S, 1, axis=axis)
-        out = {"iota": iota[1:], "seed_r": np.asarray(s_f[1:, 0]), "keep": keep, "chaotic": chaotic[1:],
-               "shown": keep & ~chaotic[1:], "escape_period": np.where(keep, np.inf, esc_f[1:] / S),
-               "sections": secs,
-               "round": np.concatenate([np.zeros(lines, int)] + [np.full(lines, k + 1) for k in range(len(mine))]),
-               "steps": S, "nfp": nfp, "bz_over_b": bz[f], "walltime": walltime}
+        out = _lines(rates_f[1:], esc_f[1:], periods, S, nfp, np.asarray(s_f[1:, 0]), secs)
+        out.update(round=np.concatenate([np.zeros(lines, int)] + [np.full(lines, k + 1) for k in range(len(mine))]),
+                   steps=S, nfp=nfp, bz_over_b=bz[f], walltime=walltime)
         if n_pad:
             a, b = lines + 1, lines + 1 + n_pad
             lim_p = periods_pad * S
@@ -760,15 +765,9 @@ def poincare_many(seq, dofs, *, lines=160, periods=400, planes=5, seed=0, names=
             for plane, sec in fwd.items():
                 for key in ("R", "Z", "logr", "logth", "logz"):
                     sec[key] = np.concatenate([sec[key], back[plane][key]], axis=1)
-            iota_p, conv_p = _rates_iota(rates[f, a:b], nfp)
-            chaotic_p = conv_p > CHAOS_TOL_PER_PERIOD / periods_pad
-            keep_f, keep_b = esc_pf > lim_p, esc_pb > lim_p
-            escape_p = np.where(keep_f, np.inf, esc_pf / S)
-            escape_p = np.where(keep_f & keep_b, np.inf,
-                                np.minimum(escape_p, np.where(keep_b, np.inf, esc_pb / S)))
-            keep_p = keep_f & keep_b
-            out["padding"] = {"iota": iota_p, "seed_r": np.asarray(pad[:, 0]), "keep": keep_p, "chaotic": chaotic_p,
-                              "shown": keep_p & ~chaotic_p, "escape_period": escape_p, "sections": fwd}
+            # a padding line is kept when it stays inside both ways, and escapes at the earlier of its two escapes
+            out["padding"] = _lines(rates[f, a:b], np.minimum(esc_pf, esc_pb), periods_pad, S, nfp,
+                                    np.asarray(pad[:, 0]), fwd)
         results.append(out)
 
     # the step-size check: up to DRIFT_LINES regular lines of the first round per field, retraced at half the step
@@ -788,36 +787,30 @@ def poincare_many(seq, dofs, *, lines=160, periods=400, planes=5, seed=0, names=
     return results
 
 
-def trace_archive(seq, fields, *, lines=160, periods=400, planes=5, seed=0, source="", reseed=0, padding=None,
-                  sections="phi", min_steps=MIN_STEPS_PER_PERIOD):
+def trace_archive(seq, fields, *, source="", sections="phi", **options):
     """Trace several fields on ``seq`` into one archive and return ``(archive, results)``.
 
     ``fields`` maps a name to ``(B, step)``, with ``B`` the odd Dirichlet 2-form of the field and ``step`` the
     relaxation step it belongs to. All fields are traced together by :func:`poincare_many` with the same
-    ``lines``, ``periods``, ``planes``, ``seed``, ``reseed`` rounds, ``padding`` lines (archived under
-    ``<name>_pad_...``), ``sections`` and ``min_steps``, and ``results`` maps each name to its result. The pressure
+    ``sections`` and ``options``, the keywords ``lines``, ``periods``, ``planes``, ``seed``, ``reseed``,
+    ``padding`` and ``min_steps`` of :func:`poincare_many` (described at :func:`poincare`), and ``results`` maps
+    each name to its result. The lines of ``padding`` are archived under ``<name>_pad_...``. The pressure
     of each field (:func:`mrx.relaxation.physics.compute_force`, the 3-form the shells control, in its zero-mean gauge)
     is evaluated at every crossing. ``archive`` is a flat dict of arrays, the content of the ``trace.npz`` of
     ``scripts/poincare_trace.py`` (see there for the keys), and ``source`` describes the run in it.
     """
-    planes = planes_for(seq, planes)
     volume = float(jnp.sum(seq.quad.w * seq.jacobian_j))
 
-    @jax.jit
-    def pressure_at(p, x):
-        return jax.vmap(Pushforward(DiscreteFunction(p, seq.basis_3, seq.even.E(3)), seq.map, 3))(x)[:, 0]
-
-    labels = seq.map.section_labels if sections == "zeta" else ("R", "Z")
-    archive = {"fields": np.array(list(fields)), "planes": np.array(planes), "resolution": np.array(seq.ns),
-               "p": seq.p, "nfp": seq.nfp, "symmetry": np.array(seq.symmetry), "steps": steps_for(planes, min_steps),
-               "sections": np.array(sections), "section_labels": np.array(labels), "source": np.array(source)}
-    batched = poincare_many(seq, [B for B, _ in fields.values()], lines=lines, periods=periods, planes=planes,
-                            seed=seed, names=list(fields), reseed=reseed, padding=padding, sections=sections,
-                            min_steps=min_steps)
+    batched = poincare_many(seq, [B for B, _ in fields.values()], names=list(fields), sections=sections, **options)
     results = dict(zip(fields, batched))
+    labels = seq.map.section_labels if sections == "zeta" else ("R", "Z")
+    archive = {"fields": np.array(list(fields)), "planes": np.array(list(batched[0]["sections"])),
+               "resolution": np.array(seq.ns), "p": seq.p, "nfp": seq.nfp, "symmetry": np.array(seq.symmetry),
+               "steps": batched[0]["steps"], "sections": np.array(sections), "section_labels": np.array(labels),
+               "source": np.array(source)}
     for name, (B, step) in fields.items():
         B = jnp.asarray(B)
-        p = jnp.asarray(compute_force(B, seq)[1])
+        p = _form_coefficients(seq.basis_3, seq.even.E(3), jnp.asarray(compute_force(B, seq)[1]))
         res = results[name]
         archive[f"{name}_label"] = np.array(f"{name} (step {step})")
         archive[f"{name}_step"] = step
@@ -834,7 +827,7 @@ def trace_archive(seq, fields, *, lines=160, periods=400, planes=5, seed=0, sour
                     archive[f"{tag}_{key}"] = arr
                 x = jnp.stack([jnp.asarray(sec["logr"]).ravel(), jnp.asarray(sec["logth"]).ravel(),
                                jnp.asarray(sec["logz"]).ravel()], axis=1)
-                archive[f"{tag}_pressure"] = np.asarray(pressure_at(p, x)).reshape(sec["logr"].shape)
+                archive[f"{tag}_pressure"] = np.asarray(_pressure_at(*p, seq.map, x)).reshape(sec["logr"].shape)
         shown = res["shown"]
         span = (f"iota {float(res['iota'][shown].min()):.4f}..{float(res['iota'][shown].max()):.4f}"
                 if shown.any() else "no line converged")
@@ -848,6 +841,13 @@ def trace_archive(seq, fields, *, lines=160, periods=400, planes=5, seed=0, sour
                  f"{int((res['padding']['keep'] & res['padding']['chaotic']).sum())} chaotic"
                  if "padding" in res else ""), flush=True)
     return archive, results
+
+
+@partial(jax.jit, static_argnames=("form",))
+def _pressure_at(form, coef, Phi, x):
+    """The physical density of the 3-form ``(form, coef)`` (:func:`_form_coefficients`) under the map ``Phi`` at the
+    logical points ``x``."""
+    return jax.vmap(Pushforward(lambda y: form(y, coef), Phi, 3))(x)[:, 0]
 
 
 def locked_width(res, iota, tol=2e-3):

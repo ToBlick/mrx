@@ -39,10 +39,11 @@ import jax.numpy as jnp
 import numpy as np
 from scipy.interpolate import BSpline
 
+from mrx.equilibria.indata import MU0
+
 #: Relative amplitude of the ``cos(nfp zeta_G)`` modulation of lambda.
 LA_ZETA_MODULATION = 0.3
 
-MU0 = 4e-7 * np.pi
 TWO_PI = 2.0 * np.pi
 
 

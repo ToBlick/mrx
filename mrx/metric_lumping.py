@@ -1,7 +1,9 @@
 """Approximate inverses of the mass matrices ``M_k`` and the Hodge Laplacians ``L_k``.
 
-These are the preconditioners of every mass and Laplacian solve in MRX. There is one of each
-per form degree ``k`` and space (the Dirichlet space of a sequence and its free view):
+They precondition every Laplacian solve and the mass solves of ``k = 0, 3``. The mass solves of
+``k = 1, 2`` take the slab model of :mod:`mrx.slab_mass`, and the mass atoms stay the norms of the
+other solves and every ``M^{-1}`` inside an iteration. There is one of each per form degree ``k``
+and space (the Dirichlet space of a sequence and its free view):
 
 - :class:`MetricLumpingMass` approximates ``M_k^{-1}``. It also stands in for ``M_{k-1}^{-1}``
   inside the approximate Laplacian the solvers use, so it is part of that operator as well.
@@ -14,7 +16,7 @@ per form degree ``k`` and space (the Dirichlet space of a sequence and its free 
 
 You do not build them yourself: ``DeRhamSequence.build_preconditioners`` builds all of them for
 the installed geometry. They depend on the metric, so call it again after every new map. The
-build probes the operator once per degree of freedom at the magnetic axis and is done once per
+build probes the operator once per degree of freedom at the polar axis ``r = 0`` and is done once per
 geometry, never inside a solve.
 
 The name describes the approximation. Away from the axis the metric coefficients are replaced by
@@ -32,6 +34,8 @@ metric averages of the Laplacian are then taken per level.
 
 from __future__ import annotations
 
+import dataclasses
+import itertools
 import os
 
 import numpy as np
@@ -43,8 +47,8 @@ import jax.numpy as jnp
 from mrx.differential_forms import DERIV_AXES
 from mrx.extraction_operators import prolongation, ring_layout
 from mrx.incidence import diff_1d
-from mrx.mass import build_mass_diagonal
-from mrx.precision import PRECOND_DTYPE, eps, lift, sqrt_eps, to_precond, to_working
+from mrx.mass import build_mass_diagonal, diagonal_contraction, mass_weight
+from mrx.precision import LOW_DTYPE, eps, lift, sqrt_eps, to_precond, to_working
 from mrx.pytree import register_arrays
 from mrx.symmetry import mirror_component, mirror_zeta_1d
 
@@ -54,9 +58,11 @@ from mrx.symmetry import mirror_component, mirror_zeta_1d
 #: stay in use afterwards (2026-10-12). Set it with the environment variable ``MRX_PROBE_BATCH``.
 PROBE_BATCH = int(os.environ.get("MRX_PROBE_BATCH", "8"))
 
-#: Empirical factor on the boundary term of the Laplacian preconditioner under natural boundary
-#: conditions. Three times the exact surface integral gave the smallest condition number.
-PRODUCTION_BC_SCALE = 3.0
+#: Empirical factor on the exact surface integral in the boundary term of the Laplacian preconditioner under
+#: natural boundary conditions. The iteration counts are insensitive to it over about [2, 8]. Over the geometries
+#: and degrees of the study, the excess of the counts over each case's own optimum, geomean of the worst geometry,
+#: is 1.27x at 3, 1.36x at 2, 1.21x at 4 and 1.38x at 8 (docs/research/preconditioners.md section 6, 2026-08-24).
+BC_SCALE = 3.0
 
 #: Exponent of the angular profile of the stiffness diagonal in the diagonal scaling of the Laplacian atom
 #: (:func:`_angular_profile`). On graded li383 (18,32,12) the co-exact S_1 takes 50 / 42 / 42 / 49 iterations at
@@ -182,7 +188,7 @@ def _face_term(seq, k, c, window):
     ``e`` holds the derivative splines at ``r = 1`` and ``h`` is the width of the last element.
     ``alpha`` is the surface average of the component's mass weight times ``sqrt(g^{rr})``,
     relative to the part of that weight the diagonal scaling already carries, times
-    :data:`PRODUCTION_BC_SCALE`.
+    :data:`BC_SCALE`.
     """
     fields = weight_fields(seq)
     ginv, met, jac = fields["ginv_aa"], fields["met_aa"], fields["jac"]
@@ -192,8 +198,8 @@ def _face_term(seq, k, c, window):
     def fm(field):
         return jnp.einsum('rs,r,s->', field[-1], wy, wz) / norm
 
-    m_k = {0: jac, 1: ginv[c] * jac, 2: met[c] / jac, 3: 1.0 / jac}[k]
-    alpha = fm(m_k * jnp.sqrt(ginv[0])) / fm(m_k / jac) * PRODUCTION_BC_SCALE
+    m_k = mass_weight(k, met[c], ginv[c], jac)
+    alpha = fm(m_k * jnp.sqrt(ginv[0])) / fm(m_k / jac) * BC_SCALE
     dlam = seq.basis_0.dLambda[0]
     # a clamped spline at exactly x = 1 takes the wrong branch: sample just inside the last element
     end = 1.0 - sqrt_eps() * _h_last(seq) if dlam.type != "periodic" else 0.0
@@ -215,35 +221,18 @@ def _axis_stiffness(seq, k, c, a, profile):
     return mirror_zeta_1d(seq, kt, False) if a == 2 else kt
 
 
-def component_factors(seq, k, c, window):
-    """The 1-D mass and stiffness matrices per axis for component ``c`` of ``L_k`` on the space of
-    ``seq``, restricted to the radial rows ``window = (lo, n)``.
-
-    The masses carry no metric weight. The stiffness along axis ``a`` is weighted by the axis
-    average of ``g^{aa} J``. Along an axis where the component is a derivative spline, the
-    stiffness is that of the derivative splines themselves, plus the boundary term under natural
-    boundary conditions.
-    """
-    primal, deriv, quad_w = _axis_bases(seq)
+def _radial_stiffness(seq, k, c, window):
+    """The 1-D radial stiffness of component ``c`` of ``L_k`` on the space of ``seq``, restricted to the radial rows
+    ``window = (lo, n)``. It is weighted by the radial average of ``g^{rr} J``. Where the component is a derivative
+    spline in ``r``, it is the stiffness of the derivative splines themselves, plus the boundary term under natural
+    boundary conditions."""
     fields = weight_fields(seq)
-    ginv, jac = fields["ginv_aa"], fields["jac"]
-    deriv_axes = DERIV_AXES[k][c]
     lo, n = window
-
-    def cut(mat, axis):
-        return mat[lo:lo + n, lo:lo + n] if axis == 0 else mat
-
-    masses, stiffs = [], []
-    for a in range(3):
-        m_full = _assemble_weighted_1d_mass(deriv[a] if a in deriv_axes else primal[a], quad_w[a])
-        if a == 2:
-            m_full = mirror_zeta_1d(seq, m_full, a in deriv_axes)
-        masses.append(cut(m_full, a))
-        kt = cut(_axis_stiffness(seq, k, c, a, bundled_axis_profiles(seq, ginv[a] * jac)[a]), a)
-        if a == 0 and a in deriv_axes and not seq.dirichlet:
-            kt = kt + _face_term(seq, k, c, window)
-        stiffs.append(kt)
-    return tuple(masses), tuple(stiffs)
+    profile = bundled_axis_profiles(seq, fields["ginv_aa"][0] * fields["jac"])[0]
+    kr = _axis_stiffness(seq, k, c, 0, profile)[lo:lo + n, lo:lo + n]
+    if 0 in DERIV_AXES[k][c] and not seq.dirichlet:
+        kr = kr + _face_term(seq, k, c, window)
+    return kr
 
 
 def component_diagonal(seq, k, c, theta=None):
@@ -251,27 +240,8 @@ def component_diagonal(seq, k, c, theta=None):
     component's metric factor averaged over the support of each basis function ``phi_i``
     (``m_k`` is the metric weight of the ``k``-form mass matrix). With ``theta`` (a knot insertion
     ``R``) the theta functions are the coarse ones of a graded ring."""
-    fields = weight_fields(seq)
-    jac = fields["jac"]
-    w_comp = {0: jnp.ones_like(jac), 1: fields["ginv_aa"][c],
-              2: fields["met_aa"][c] / jac ** 2, 3: 1.0 / jac ** 2}[k]
-    primal, deriv, quad_w = _axis_bases(seq)
-    deriv_axes = DERIV_AXES[k][c]
-    tabs = [deriv[a] if a in deriv_axes else primal[a] for a in range(3)]
-    if theta is not None:
-        tabs[1] = jnp.asarray(theta).T @ tabs[1]
-    tabs = [t ** 2 for t in tabs]
-    wq = seq.quad.w.reshape(seq.quad.shape)
-
-    def contract(field):
-        f = wq * field
-        t1 = jnp.einsum('ax,xyz->ayz', tabs[0], f)
-        t2 = jnp.einsum('by,ayz->abz', tabs[1], t1)
-        return jnp.einsum('cz,abz->abc', tabs[2], t2)
-
-    num = mirror_component(seq, contract(w_comp * jac), deriv_axes)
-    den = mirror_component(seq, contract(jac), deriv_axes)
-    return num / den
+    jac = (seq.quad.w * seq.geometry.jacobian_j).reshape(seq.quad.shape)
+    return build_mass_diagonal(seq, k, c, theta) / build_mass_diagonal(seq, k, c, theta, jac)
 
 
 def stiffness_diagonal(seq, k, c, theta=None):
@@ -303,8 +273,7 @@ def stiffness_diagonal(seq, k, c, theta=None):
     for a, ca, ta in terms:
         for b, cb, tb in terms:
             sign = -1.0 if a != b and k == 1 else 1.0
-            d = d + sign * jnp.einsum('ia,jb,kd,abd->ijk', ta[0] * tb[0], ta[1] * tb[1], ta[2] * tb[2],
-                                      W[..., ca, cb])
+            d = d + sign * diagonal_contraction((ta[0] * tb[0], ta[1] * tb[1], ta[2] * tb[2]), W[..., ca, cb])
     # as in build_mass_diagonal: an entry and its mirror image each hold one half of the full integral
     return mirror_component(seq, d, deriv_axes)
 
@@ -332,11 +301,9 @@ def _angular_profile(seq, k, c, R, terms, zeta, D, r0, a0):
 def _kron_mass_model_1d(seq, k):
     """The unweighted 1-D masses ``(A_r, A_t, A_z)`` per component of the model
     ``M_k ~ Lam (A_r (x) A_t (x) A_z) Lam`` of the mass atom."""
-    form = getattr(seq, f"basis_{k}")
     primal, deriv, quad_w = _axis_bases(seq)
     mass_1d = []
-    for c in range(len(form.shape)):
-        deriv_axes = form.derivative_axes(c)
+    for deriv_axes in DERIV_AXES[k]:
         m1 = [_assemble_weighted_1d_mass(deriv[a] if a in deriv_axes else primal[a], quad_w[a])
               for a in range(3)]
         m1[2] = mirror_zeta_1d(seq, m1[2], 2 in deriv_axes)
@@ -385,48 +352,40 @@ def _dense_symmetric_inverse(block, name):
     if block.size == 0:
         return block
     w, v = jnp.linalg.eigh(block)
-    if not isinstance(w, jax.core.Tracer):
-        floor = eps() * float(w[-1])
-        if not float(w[0]) > floor:
-            raise ValueError(f"the axis block of {name} is not positive definite: its eigenvalues span "
-                             f"[{float(w[0]):.3e}, {float(w[-1]):.3e}]")
+    if not float(w[0]) > eps() * float(w[-1]):
+        raise ValueError(f"the axis block of {name} is not positive definite: its eigenvalues span "
+                         f"[{float(w[0]):.3e}, {float(w[-1]):.3e}]")
     return (v / w) @ v.T
 
 
 def _tensor_blocks(seq, k):
     """Split the degrees of freedom into the axis rows (``core``) and the tensor-product blocks away
-    from the axis, one per vector component and theta count, as ``(c, rows, vals, (r0, nr), shape, R)``.
+    from the axis, one per vector component and theta count, as ``(c, rows, (r0, nr), shape, R)``.
 
-    ``rows`` and ``vals`` map the block's radial slab ``[r0, r0 + nr)`` of shape ``(nr, m, n_z)`` to the
-    degrees of freedom, and ``R`` is the knot insertion of its ``m`` theta functions into the raw ones
+    ``rows`` are the degrees of freedom of the block's radial slab ``[r0, r0 + nr)`` of shape ``(nr, m, n_z)``,
+    and ``R`` is the knot insertion of its ``m`` theta functions into the raw ones
     (the identity on a uniform space, which has one block per component).
     """
-    form = getattr(seq, f"basis_{k}")
+    form = seq.forms[k]
     p = form.Lambda[1].p
     core = np.asarray(seq.core_rows(k))
     blocks = []
-    for c, a, m, derivative, first, nz in ring_layout(form, seq.dirichlet, seq.theta_counts, seq.axis_order):
-        if blocks and blocks[-1][0] == c and blocks[-1][4][1] == m:
-            _, _, _, (r0, nr), _, R = blocks.pop()
-        else:
-            r0, nr, R = a, 0, prolongation(m, form.shape[c][1], p, derivative)
-            first0 = first
-        nr += 1
-        rows = first0 + np.arange(nr * m * nz)
-        blocks.append((c, rows, np.ones(rows.size), (r0, nr), (nr, m, nz), R))
+    records = ring_layout(form, seq.dirichlet, seq.theta_counts, seq.axis_order)
+    # the consecutive rings of one component with one theta count form a block
+    for (c, m), group in itertools.groupby(records, key=lambda record: (record[0], record[2])):
+        group = list(group)
+        _, r0, _, derivative, first, nz = group[0]
+        nr = len(group)
+        blocks.append((c, first + np.arange(nr * m * nz), (r0, nr), (nr, m, nz),
+                       prolongation(m, form.shape[c][1], p, derivative)))
     return core, blocks
 
 
 def _by_component(raw_blocks):
     """The blocks of :func:`_tensor_blocks` grouped by vector component, as ``[(c, [b, ...]), ...]`` in block
     order. The blocks of one component are consecutive and ordered outward."""
-    groups = []
-    for b, block in enumerate(raw_blocks):
-        if groups and groups[-1][0] == block[0]:
-            groups[-1][1].append(b)
-        else:
-            groups.append((block[0], [b]))
-    return groups
+    return [(c, [b for b, _ in group])
+            for c, group in itertools.groupby(enumerate(raw_blocks), key=lambda item: item[1][0])]
 
 
 def _radial_bandwidth(seq, k, c):
@@ -439,14 +398,14 @@ def _strip_rings(seq, k, raw_blocks):
     ring of the component's next theta level. The outermost block of a component has none, so a uniform space has
     none at all."""
     out = []
-    for b, (c, _, _, (_, nr), _, _) in enumerate(raw_blocks):
+    for b, (c, _, (_, nr), _, _) in enumerate(raw_blocks):
         last = b + 1 == len(raw_blocks) or raw_blocks[b + 1][0] != c
         out.append(0 if last else min(_radial_bandwidth(seq, k, c), nr))
     return out
 
 
 def _band_factors(seq, k, c, members, raw_blocks, a0, n_rings):
-    """The band-wise angular factors of component ``c`` of ``L_k`` on a graded space.
+    """The band-wise angular factors of component ``c`` of ``L_k``.
 
     Each theta level of the component (the blocks ``members``) has a band of radial elements: from the first element
     in the support of the level's first ring up to the next level's band. The interior rings of a level lie inside
@@ -454,7 +413,8 @@ def _band_factors(seq, k, c, members, raw_blocks, a0, n_rings):
     instead of the whole radius. The zeta profiles of the bands share one shape, the mean of the profiles divided
     by their means, and keep their means as scales, so that all levels of a component have one zeta eigenbasis.
     The element at the axis is left out of the averages as in :func:`bundled_axis_profiles`. A band without other
-    elements takes the profiles of the next band.
+    elements takes the profiles of the next band. A component with one theta level, as on a uniform space, has one
+    band, the whole radius.
 
     Returns per level the theta stiffness and the zeta scale, the common zeta stiffness, and per level the radial
     mass of the band on the component's rings (window ``(a0, n_rings)``). Their sum is the radial mass.
@@ -467,7 +427,7 @@ def _band_factors(seq, k, c, members, raw_blocks, a0, n_rings):
     n_cell = knots.size - 1
     cell = np.clip(np.searchsorted(knots, np.asarray(seq.quad.x_x), side="right") - 1, 0, n_cell - 1)
     support = np.asarray(table) != 0
-    lo = [0] + [int(cell[support[raw_blocks[b][3][0]]].min()) for b in members[1:]] + [n_cell]
+    lo = [0] + [int(cell[support[raw_blocks[b][2][0]]].min()) for b in members[1:]] + [n_cell]
     bands = [(cell >= lo[i]) & (cell < lo[i + 1]) for i in range(len(members))]
     averaged = [band & (cell >= 1) for band in bands]
     for i in reversed(range(len(members) - 1)):
@@ -561,8 +521,7 @@ def _build_strips(p, specs, comps):
     strips = _Strips(jnp.asarray(left), jnp.asarray(right) if laplacian else None,
                      jnp.asarray(lam) if laplacian else None, jnp.asarray(lam_z) if laplacian else None,
                      inv=None, **dev)
-    return eqx.tree_at(lambda s: s.inv, strips, _schur_inverse(p, strips, jnp.asarray(ass)),
-                       is_leaf=lambda x: x is None)
+    return dataclasses.replace(strips, inv=_schur_inverse(p, strips, jnp.asarray(ass)))
 
 # --------------------------------------------------------------------------- #
 # The applied payload                                                          #
@@ -605,6 +564,11 @@ class _Strips(eqx.Module):
     d_slot: jnp.ndarray          # (n_e,) the component of each
 
 
+#: An eigenvalue sum of a fast-diagonalisation solve below this times the largest of its block is the kernel (the
+#: constants) and is dropped: 1e-10 in float64.
+KERNEL_DROP = sqrt_eps(6.7e-3)
+
+
 def _interior_solve(p, s, v):
     """The interior solves of all blocks on ``v`` (shape ``(nb, N0, N1, N2)``, zeta already transformed). The
     entries on the strip rings come out meaningless."""
@@ -612,7 +576,7 @@ def _interior_solve(p, s, v):
     if s.lam_r is None:
         return w
     denom = s.lam_r[:, :, None, None] + p.lam[1][:, None, :, None] + p.lam[2][:, None, None, :]
-    null = jnp.abs(denom) < sqrt_eps(6.7e-3) * jnp.max(jnp.abs(denom), axis=(1, 2, 3), keepdims=True)
+    null = jnp.abs(denom) < KERNEL_DROP * jnp.max(jnp.abs(denom), axis=(1, 2, 3), keepdims=True)
     w = jnp.where(null, 0.0, w / jnp.where(null, 1.0, denom))
     return jnp.einsum('bia,bjc,bacd->bijd', s.right_r, p.right[1], w)
 
@@ -702,7 +666,7 @@ def _rows_table(rows, cols, vals, n_rows):
 
 
 def _batch(specs, core, core_inv, n_full, X=None, strips=None):
-    """The :class:`_Batched` of the blocks ``specs`` (dicts with ``rows``, ``vals``, ``shape``, ``pre``, ``post``,
+    """The :class:`_Batched` of the blocks ``specs`` (dicts with ``rows``, ``shape``, ``pre``, ``post``,
     ``left`` and, for the Laplacian, ``right`` and ``lam``) and the axis rows ``core`` with their dense inverse,
     on a space of ``n_full`` entries, with the strip elimination ``strips``. With ``X`` (a reduced view's
     expansion, full <- reduced) the apply acts on the reduced vectors as ``X^T P X``."""
@@ -731,9 +695,9 @@ def _batch(specs, core, core_inv, n_full, X=None, strips=None):
         shape = s["shape"]
         n = shape[0] * shape[1] * shape[2]
         padded = np.ravel_multi_index(np.unravel_index(np.arange(n), shape), N)
-        rows, vals = np.asarray(s["rows"]), np.asarray(s["vals"], dtype=np.float64)
+        rows = np.asarray(s["rows"])
         in_idx[b, padded] = x_cols[rows]
-        in_w[b, padded] = x_vals[rows] * vals[:, None]
+        in_w[b, padded] = x_vals[rows]
         sl = (b, slice(0, shape[0]), slice(0, shape[1]), slice(0, shape[2]))
         pre[sl] = np.broadcast_to(np.asarray(s["pre"], dtype=np.float64), shape)
         post[sl] = np.broadcast_to(np.asarray(s["post"], dtype=np.float64), shape)
@@ -744,7 +708,7 @@ def _batch(specs, core, core_inv, n_full, X=None, strips=None):
                 right[a][b] = np.eye(N[a])
                 right[a][b, :shape[a], :shape[a]] = np.asarray(s["right"][a], dtype=np.float64)
                 lam[a][b, :shape[a]] = np.asarray(s["lam"][a], dtype=np.float64)
-        source[rows] = np.stack([b * n_tot + padded, vals], axis=1)
+        source[rows] = np.stack([b * n_tot + padded, np.ones(rows.size)], axis=1)
     source[core] = np.stack([nb * n_tot + np.arange(core.size), np.ones(core.size)], axis=1)
     o_cols, o_vals = _rows_table(*out_rows, n_out)
 
@@ -758,37 +722,39 @@ def _batch(specs, core, core_inv, n_full, X=None, strips=None):
 
 
 @eqx.filter_jit
-def _apply_batched(p, x, core_inv, alpha, shift):
-    """Apply the :class:`_Batched` ``p`` to ``x``. ``core_inv`` replaces ``p.core_inv`` when given. ``alpha``
-    (per block and axis) weighs the Laplacian's Kronecker terms, ``None`` for all ones. ``shift`` is ``1/eps`` of
-    the shifted-stiffness preconditioner and ``None`` otherwise. It runs in :data:`~mrx.precision.PRECOND_DTYPE`
-    and returns the precision of ``x``."""
-    dtype, x = x.dtype, x.astype(PRECOND_DTYPE)
-    core_inv, alpha, shift = (None if v is None else jnp.asarray(v, PRECOND_DTYPE) for v in (core_inv, alpha, shift))
+def _apply_batched(p, x, shifted=None):
+    """Apply the :class:`_Batched` ``p`` to ``x``. ``shifted`` is ``None``, or ``(core_inv, alpha, shift)`` for the
+    shifted-stiffness preconditioner: ``core_inv`` replaces ``p.core_inv``, ``alpha`` (per block and axis) weighs
+    the Laplacian's Kronecker terms and ``shift`` is ``1/eps``. It runs in :data:`~mrx.precision.LOW_DTYPE` and
+    returns the precision of ``x``."""
+    dtype, x = x.dtype, x.astype(LOW_DTYPE)
     nb = p.pre.shape[0]
     xb = jnp.sum(p.in_w * x[p.in_idx], axis=-1).reshape((nb,) + p.N) * p.pre
-    if p.strips is not None and shift is None:
-        y = _strip_solve(p, xb)
+    if shifted is None:
+        core_inv = p.core_inv
+        y = _block_solve(p, xb) if p.strips is None else _strip_solve(p, xb)
     else:
-        y = _block_solve(p, xb, alpha, shift)
+        core_inv, alpha, shift = (jnp.asarray(v, LOW_DTYPE) for v in shifted)
+        y = _block_solve(p, xb, (alpha, shift))
     y = y * p.post
-    core = (p.core_inv if core_inv is None else core_inv) @ jnp.sum(p.core_w * x[p.core_idx], axis=-1)
+    core = core_inv @ jnp.sum(p.core_w * x[p.core_idx], axis=-1)
     z = jnp.concatenate([y.reshape(-1), core])
     return jnp.sum(p.out_w * z[p.out_idx], axis=-1).astype(dtype)
 
 
-def _block_solve(p, xb, alpha, shift):
-    """Every block of the batch ``xb`` inverted on its own, by fast diagonalisation."""
+def _block_solve(p, xb, shifted=None):
+    """Every block of the batch ``xb`` inverted on its own, by fast diagonalisation. ``shifted`` is ``None`` or
+    ``(alpha, shift)`` as in :func:`_apply_batched`."""
     y = jnp.einsum('bia,bjc,bkd,bacd->bijk', *p.left, xb)
     if p.lam is not None:
-        lam = p.lam if alpha is None else tuple(alpha[:, a, None] * p.lam[a] for a in range(3))
+        lam = p.lam if shifted is None else tuple(shifted[0][:, a, None] * p.lam[a] for a in range(3))
         denom = lam[0][:, :, None, None] + lam[1][:, None, :, None] + lam[2][:, None, None, :]
-        if shift is None:
+        if shifted is None:
             # the kernel (the constants) is dropped
-            null = jnp.abs(denom) < sqrt_eps(6.7e-3) * jnp.max(jnp.abs(denom), axis=(1, 2, 3), keepdims=True)
+            null = jnp.abs(denom) < KERNEL_DROP * jnp.max(jnp.abs(denom), axis=(1, 2, 3), keepdims=True)
             y = jnp.where(null, 0.0, y / jnp.where(null, 1.0, denom))
         else:
-            y = shift * y / (denom + shift)
+            y = shifted[1] * y / (denom + shifted[1])
         y = jnp.einsum('bia,bjc,bkd,bacd->bijk', *p.right, y)
     return y
 
@@ -809,11 +775,10 @@ class _Atom:
     def _install(self, core, specs, core_inv, comps):
         # device arrays, not NumPy: NumPy attributes are static and a new geometry would recompile
         self._core = jnp.asarray(core)
-        self._specs = [dict(s, rows=jnp.asarray(s["rows"]), vals=jnp.asarray(s["vals"])) for s in specs]
+        self._specs = [dict(s, rows=jnp.asarray(s["rows"])) for s in specs]
         payload = _batch(self._specs, core, core_inv, self._n)
         if comps:
-            payload = eqx.tree_at(lambda q: q.strips, payload, _build_strips(payload, specs, comps),
-                                  is_leaf=lambda x: x is None)
+            payload = dataclasses.replace(payload, strips=_build_strips(payload, specs, comps))
         self._payload = to_precond(payload)
 
     def reduced(self, X):
@@ -822,14 +787,14 @@ class _Atom:
 
     def apply_reduced(self, payload, x):
         """``X^T P X x`` for the payload of :meth:`reduced`."""
-        return _apply_batched(payload, jnp.asarray(x), None, None, None)
+        return _apply_batched(payload, jnp.asarray(x))
 
     def apply(self, x):
         """Apply the preconditioner to a coefficient vector of the free degrees of freedom."""
         p = self._payload
         if self.parity_projector is None:
-            return _apply_batched(p, jnp.asarray(x), None, None, None)
-        return self.parity_projector(lambda v: _apply_batched(p, v, None, None, None), jnp.asarray(x))
+            return _apply_batched(p, jnp.asarray(x))
+        return self.parity_projector(lambda v: _apply_batched(p, v), jnp.asarray(x))
 
 
 @register_arrays
@@ -844,16 +809,15 @@ class MetricLumpingLaplacian(_Atom):
         from mrx.operators import apply_laplacian_approx   # imports this module
         core, raw_blocks, probe = self._prologue(seq, k)
         n_strip = _strip_rings(seq, k, raw_blocks)
+        mass_1d = _kron_mass_model_1d(seq, k)
         specs, strong, comps = [], [], []
         for c, members in _by_component(raw_blocks):
-            a0 = raw_blocks[members[0]][3][0]
-            n_rings = sum(raw_blocks[b][3][1] for b in members)
-            masses, stiffs = component_factors(seq, k, c, (a0, n_rings))
-            mr_full, kr_full = masses[0], stiffs[0]
-            if len(members) > 1:
-                kts, czs, kz, mrs = _band_factors(seq, k, c, members, raw_blocks, a0, n_rings)
-            else:
-                kts, czs, kz, mrs = [stiffs[1]], [1.0], stiffs[2], [mr_full]
+            a0 = raw_blocks[members[0]][2][0]
+            n_rings = sum(raw_blocks[b][2][1] for b in members)
+            # the unweighted 1-D masses on the component's rings
+            masses = (mass_1d[c][0][a0:a0 + n_rings, a0:a0 + n_rings], mass_1d[c][1], mass_1d[c][2])
+            mr_full, kr_full = masses[0], _radial_stiffness(seq, k, c, (a0, n_rings))
+            kts, czs, kz, mrs = _band_factors(seq, k, c, members, raw_blocks, a0, n_rings)
             # one zeta pair for the component: the strips need a common zeta eigenbasis
             vz, lz = _simultaneous_diagonalize_pair(masses[2], kz)
             # the model: K_r (x) M_t + sum over bands of M_r (x) K_t, plus the zeta eigenvalue times M_r (x) M_t
@@ -862,7 +826,7 @@ class MetricLumpingLaplacian(_Atom):
                      + [(np.asarray(cz * m), mt, 1) for m, cz in zip(mrs, czs)])
             blocks = []
             for b, kt, cz in zip(members, kts, czs):
-                _, rows, vals, (r0, nr), shape, R = raw_blocks[b]
+                _, rows, (r0, nr), shape, R = raw_blocks[b]
                 cut = slice(r0 - a0, r0 - a0 + nr)
                 mr, kr = mr_full[cut, cut], kr_full[cut, cut]
                 # the theta factors of a graded ring: the Galerkin matrices of its coarse functions
@@ -876,7 +840,7 @@ class MetricLumpingLaplacian(_Atom):
                 ni = nr - n_strip[b]
                 vi, li = (vr, lr) if ni == nr else (_simultaneous_diagonalize_pair(mr[:ni, :ni], kr[:ni, :ni])
                                                     if ni else (jnp.zeros((0, 0)), jnp.zeros(0)))
-                specs.append(dict(rows=rows, vals=vals, shape=shape, pre=dscale, post=dscale,
+                specs.append(dict(rows=rows, shape=shape, pre=dscale, post=dscale,
                                   left=(vr.T, vt.T, vz.T), right=(vr, vt, vz), lam=(lr, lt, cz * lz),
                                   interior=(vi.T, vi, li)))
                 # the strong half S_k: the Kronecker terms of the primal axes
@@ -904,7 +868,7 @@ class MetricLumpingLaplacian(_Atom):
         p, strong = (self._payload if payload is None else payload), self._strong
 
         def apply(x):
-            return _apply_batched(p, jnp.asarray(x), core_inv, strong, 1.0 / eps)
+            return _apply_batched(p, jnp.asarray(x), (core_inv, strong, 1.0 / eps))
         return apply
 
 
@@ -924,7 +888,7 @@ class MetricLumpingMass(_Atom):
         for c, members in _by_component(raw_blocks):
             blocks = []
             for b in members:
-                _, rows, vals, (r0, nr), shape, R = raw_blocks[b]
+                _, rows, (r0, nr), shape, R = raw_blocks[b]
                 m = [mass_1d[c][0][r0:r0 + nr, r0:r0 + nr], R.T @ mass_1d[c][1] @ R, mass_1d[c][2]]
                 # Lam: the model has exactly the diagonal of M_k
                 kron_diag = jnp.einsum('i,j,l->ijl', *(jnp.diag(f) for f in m))
@@ -932,7 +896,7 @@ class MetricLumpingMass(_Atom):
                 left = tuple(jnp.linalg.inv(f) for f in m)
                 ni = nr - n_strip[b]
                 interior = left[0] if ni == nr else jnp.linalg.inv(m[0][:ni, :ni]) if ni else jnp.zeros((0, 0))
-                specs.append(dict(rows=rows, vals=vals, shape=shape, pre=1.0 / lam, post=1.0 / lam, left=left,
+                specs.append(dict(rows=rows, shape=shape, pre=1.0 / lam, post=1.0 / lam, left=left,
                                   interior=(interior, None, None)))
                 blocks.append((b, r0, nr, n_strip[b], np.asarray(R)))
             if any(n_strip[b] for b in members):

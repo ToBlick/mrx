@@ -55,7 +55,7 @@ def _locate(Phi, X, x, steps=10):
     by Newton from the logical points ``x`` in the chart ``(r cos 2 pi theta, r sin 2 pi theta, zeta)``, which is
     smooth at the axis. ``zeta`` of ``x'`` may leave ``[0, 1)`` by the move of a point out of its section."""
     def one(xq, Xq):
-        F = lambda p: mm.extended(Phi, _chart(p[:2], p[2])) - Xq   # noqa: E731
+        F = lambda p: mm.extended(Phi, Phi.nfp, _chart(p[:2], p[2])) - Xq   # noqa: E731
         t = 2.0 * jnp.pi * xq[1]
         p = jnp.stack([xq[0] * jnp.cos(t), xq[0] * jnp.sin(t), xq[2]])
         for _ in range(steps):

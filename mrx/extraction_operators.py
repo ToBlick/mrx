@@ -1,10 +1,11 @@
-"""Polar extraction: the spline spaces of the de Rham sequence near the magnetic axis.
+"""Polar extraction: the spline spaces of the de Rham sequence near the polar axis ``r = 0``.
 
 Tensor-product splines in ``(r, theta, zeta)`` are not smooth at the axis ``r = 0``. The
-extraction matrix ``E`` of a k-form space combines the two innermost radial rings of basis
-functions into a few smooth axis functions (Toshniwal et al., CMAME 2017). The rows of ``E`` are the
-extracted basis functions and its columns the raw tensor-product ones, so an extracted DoF vector
-``v`` has the raw coefficients ``E^T v``.
+extraction matrix ``E`` of a k-form space combines the radial rings ``0 .. K`` of basis functions,
+``K`` the axis order (the spline degree ``p`` by default), into a few smooth axis functions
+(:func:`build_extraction`, at ``K = 1`` the C^1 polar splines of Toshniwal et al., CMAME 2017). The
+rows of ``E`` are the extracted basis functions and its columns the raw tensor-product ones, so an
+extracted DoF vector ``v`` has the raw coefficients ``E^T v``.
 
 On a uniform space every other basis function is kept unchanged. On a graded space each radial ring
 of basis functions has its own uniform periodic theta space, with fewer cells near the axis
@@ -36,6 +37,7 @@ import scipy.sparse as sp
 from scipy.interpolate import BSpline
 
 import mrx.double_single as ds
+from mrx.differential_forms import DERIV_AXES
 from mrx.precision import PAIRS, to_working
 
 
@@ -263,7 +265,7 @@ def graded_theta_counts(T_r, p, nt, order=None):
     return tuple(int(m) for m in counts)
 
 
-def dirichlet_dofs(form, counts, e_free, e_dirichlet, order=1):
+def dirichlet_dofs(form, counts, e_free, e_dirichlet, order):
     """For each DoF of the Dirichlet space, the index of the DoF of the free space with the same basis
     function, as an integer NumPy array. The Dirichlet space is the free one without the wall
     functions, and both list the axis functions first in the same order. ``counts`` are the theta
@@ -397,7 +399,7 @@ def _core_vectors(T_r, p, order, m):
     return out
 
 
-def ring_layout(form, dirichlet, counts=None, order=1):
+def ring_layout(form, dirichlet, counts, order):
     """The rows of :func:`build_extraction` away from the axis, as one record ``(c, a, m, derivative, first, n_z)``
     per component ``c`` and raw radial index ``a``. Ring ``a`` of the component carries a uniform periodic theta
     space with ``m`` cells, of derivative splines if ``derivative``, and its basis function with theta index ``g``
@@ -410,8 +412,8 @@ def ring_layout(form, dirichlet, counts=None, order=1):
     first = _core_size(form, order)
     records = []
     for c, shape in enumerate(form.shape):
-        derivative_r = 0 in form.derivative_axes(c)
-        derivative_t = 1 in form.derivative_axes(c)
+        derivative_r = 0 in DERIV_AXES[form.k][c]
+        derivative_t = 1 in DERIV_AXES[form.k][c]
         rings = range(order, form.dr) if derivative_r else range(order + 1, form.nr - o)
         for a in rings:
             m = int(counts[a + 1] if derivative_r else counts[a])
@@ -420,7 +422,7 @@ def ring_layout(form, dirichlet, counts=None, order=1):
     return records
 
 
-def gram_blocks(form, dirichlet, counts, order=1):
+def gram_blocks(form, dirichlet, counts, order):
     """The blocks of ``(E E^T)^-1`` away from the axis rows of a graded space, as ``(rows, inverse)``: ``rows``
     (shape ``(n, m)``) holds the rows of one ring and zeta layer, ``inverse`` is ``(R^T R)^-1`` of its knot
     insertion ``R``. Rings with the full theta count are left out (``R = I``). In float32 ``inverse`` is a
@@ -453,14 +455,20 @@ def axis_blocks(form, order, m0):
     vectors = _core_vectors(np.asarray(form.Lambda[0].T), p, order, m0)
     out = []
     for degree, comps in _CORE_BLOCKS[form.k]:
-        lift = [prolongation(m0, form.shape[c][1], p, 1 in form.derivative_axes(c)) for c, _ in comps]
+        lift = [prolongation(m0, form.shape[c][1], p, 1 in DERIV_AXES[form.k][c]) for c, _ in comps]
         functions = [[sign * (grid @ R.T) for (_, sign), R, grid in zip(comps, lift, v)]
                      for group in vectors[degree] for v in group]
         out.append((comps, functions, form.shape[comps[0][0]][2]))
     return out
 
 
-def _surgery_rows(form, xi, col, append):
+def raw_index(form, c, i, j, m):
+    """The index in the raw coefficient vector of the k-form space ``form`` (a column of the extraction) of the
+    coefficient of component ``c`` on radial ring ``i``, theta index ``j`` and zeta index ``m``."""
+    return sum(math.prod(s) for s in form.shape[:c]) + np.ravel_multi_index((i, j, m), form.shape[c])
+
+
+def _surgery_rows(form, xi, append):
     """The axis rows of axis order 1: the C^1 polar surgery of Toshniwal et al. with the weights ``xi`` of
     :func:`get_xi`, written by ``append(row, cols, values)``. Returns the number of rows."""
     p = form.Lambda[1].p
@@ -474,7 +482,7 @@ def _surgery_rows(form, xi, col, append):
             for q in range(3):
                 for m in range(n_layers):
                     for i in range(2):
-                        append(row0 + q * n_layers + m, col(c, i, js, m), R0 @ xi[q, i, :])
+                        append(row0 + q * n_layers + m, raw_index(form, c, i, js, m), R0 @ xi[q, i, :])
             row0 += 3 * n_layers
         else:
             _, c_t, c_r, sign = block
@@ -485,13 +493,13 @@ def _surgery_rows(form, xi, col, append):
                 q = q_local + 1
                 for m in range(n_layers):
                     row = row0 + q_local * n_layers + m
-                    append(row, col(c_t, 1, js_t, m), R1 @ (xi[q, 1, (g + 1) % m0] - xi[q, 1, g]))
-                    append(row, col(c_r, 0, js_r, m), sign * (R0 @ (xi[q, 1, g] - xi[q, 0, g])))
+                    append(row, raw_index(form, c_t, 1, js_t, m), R1 @ (xi[q, 1, (g + 1) % m0] - xi[q, 1, g]))
+                    append(row, raw_index(form, c_r, 0, js_r, m), sign * (R0 @ (xi[q, 1, g] - xi[q, 0, g])))
             row0 += 2 * n_layers
     return row0
 
 
-def build_extraction(form, dirichlet, counts=None, order=1):
+def build_extraction(form, dirichlet, counts, order):
     """The extraction ``E`` of the k-form space ``form`` and the indices of its polar core rows.
 
     The first rows of ``E`` are the axis functions of axis order ``order`` (:func:`axis_blocks`): the polynomial
@@ -510,46 +518,41 @@ def build_extraction(form, dirichlet, counts=None, order=1):
     """
     p = form.Lambda[1].p
     m0 = int(_counts(form, counts)[order + 1])
-    offsets = np.cumsum([0] + [math.prod(s) for s in form.shape])
-    rows, cols, data, core = [], [], [], []
-
-    def col(c, i, j, m):
-        return offsets[c] + np.ravel_multi_index((i, j, m), form.shape[c])
+    rows, cols, data = [], [], []
 
     def append(row, col_idx, values):
         col_idx = np.asarray(col_idx, dtype=np.int32).reshape(-1)
         values = np.asarray(values, dtype=np.float64).reshape(-1)
         valid = values != 0.0
-        if not np.any(valid):
-            return
-        core.append(int(row))
         rows.append(np.full(int(np.count_nonzero(valid)), row, dtype=np.int32))
         cols.append(col_idx[valid])
         data.append(values[valid])
 
     row0 = 0
     if order == 1:
-        row0 = _surgery_rows(form, get_xi(m0, p), col, append)
+        row0 = _surgery_rows(form, get_xi(m0, p), append)
     else:
         for comps, functions, n_layers in axis_blocks(form, order, m0):
             for v in functions:
                 for m in range(n_layers):
                     for (c, _), fine in zip(comps, v):
                         i, j = np.nonzero(fine)
-                        append(row0 + m, col(c, i, j, m), fine[i, j])
+                        append(row0 + m, raw_index(form, c, i, j, m), fine[i, j])
                 row0 += n_layers
+    # every axis row holds a nonzero entry, so the core rows are all rows before the first ring
+    core = np.arange(row0, dtype=np.int32)
 
     for c, a, m, derivative, first, nz in ring_layout(form, dirichlet, counts, order):
         R = prolongation(m, form.shape[c][1], p, derivative)
         j, g = np.nonzero(R)
         iz = np.arange(nz)
         rows.append((first + g[:, None] * nz + iz[None, :]).astype(np.int32).ravel())
-        cols.append(np.asarray(col(c, a, j[:, None], iz[None, :]), dtype=np.int32).ravel())
+        cols.append(np.asarray(raw_index(form, c, a, j[:, None], iz[None, :]), dtype=np.int32).ravel())
         data.append(np.repeat(R[j, g], nz))
         row0 = first + m * nz
 
     e = summed_coo(np.concatenate(rows), np.concatenate(cols), np.concatenate(data), (row0, form.n))
-    return e, np.unique(np.asarray(core, dtype=np.int32))
+    return e, core
 
 
 def get_xi(nt, p):

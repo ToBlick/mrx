@@ -19,9 +19,10 @@ The work is split into a static part and a geometry part. :func:`mass_plan` and
 :func:`projection_plan` hold the basis tables and are built once with the de Rham sequence.
 :func:`attach_weights` computes the weights from a geometry and stores them on it, so a new map
 ``Phi`` only recomputes the weights and reuses the compiled code. :func:`sumfact_apply` applies a plan with its
-weights, and :func:`build_mass_diagonal` returns ``diag(M_k)``.
+weights, and :func:`build_mass_diagonal` returns ``diag(M_k)`` by :func:`diagonal_contraction`.
 """
 
+import dataclasses
 from typing import Optional
 
 import equinox as eqx
@@ -29,7 +30,9 @@ import jax.numpy as jnp
 import numpy as np
 
 import mrx.double_single as ds
+from mrx.differential_forms import DERIV_AXES
 from mrx.precision import PAIRS
+from mrx.symmetry import mirror_component
 
 
 class SumfactPlan(eqx.Module):
@@ -61,7 +64,7 @@ def _plan(tables_r, tables_c, shapes_r, shapes_c, scalar_weight=False):
 def _padded_tables(seq, k):
     """The zero-padded 1-D tables of the k-forms and the coefficient grid shape of each component."""
     info = seq._form_comp_info(k)
-    shapes = tuple(tuple(int(n) for n in s) for s in getattr(seq, f"basis_{k}").shape)
+    shapes = tuple(tuple(int(n) for n in s) for s in seq.forms[k].shape)
     tables = []
     for a in range(3):
         n_max = max(s[a] for s in shapes)
@@ -88,14 +91,15 @@ def projection_plan(seq, k_row, k_col):
     return _plan(tables_r, tables_c, shapes_r, shapes_c, scalar_weight=True)
 
 
-def _mass_weight(k, metric, metric_inv, jac):
-    """The pointwise weight of ``M_k``, shape ``(n_q, n, n)``: ``J`` for k=0, ``J G^{-1}`` for k=1, ``G / J`` for
-    k=2 and ``1 / J`` for k=3."""
+def mass_weight(k, metric, metric_inv, jac):
+    """The pointwise weight of ``M_k``: ``J`` for k=0, ``J G^{-1}`` for k=1, ``G / J`` for k=2 and ``1 / J`` for
+    k=3. ``jac`` broadcasts against ``metric`` and ``metric_inv``, which may also be single entries of the
+    metric and its inverse."""
     if k == 0:
-        return jac[:, None, None]
+        return jac
     if k == 3:
-        return (1.0 / jac)[:, None, None]
-    return metric_inv * jac[:, None, None] if k == 1 else metric / jac[:, None, None]
+        return 1.0 / jac
+    return metric_inv * jac if k == 1 else metric / jac
 
 
 def attach_weights(seq, geometry):
@@ -113,8 +117,8 @@ def attach_weights(seq, geometry):
     def grid(W):
         return (W * w).reshape(q + W.shape[1:])
 
-    mass_weights = {k: grid(_mass_weight(k, metric, metric_inv, jac)) for k in range(4)}
-    return eqx.tree_at(lambda g: g.mass_weights, geometry, mass_weights, is_leaf=lambda x: x is None)
+    mass_weights = {k: grid(mass_weight(k, metric, metric_inv, jac[:, None, None])) for k in range(4)}
+    return dataclasses.replace(geometry, mass_weights=mass_weights)
 
 
 @eqx.filter_jit
@@ -145,22 +149,29 @@ def sumfact_apply(plan, weights, x):
     return jnp.concatenate([y[c, :s[0], :s[1], :s[2]].reshape(-1) for c, s in enumerate(plan.shapes_r)])
 
 
-def build_mass_diagonal(seq, k, c, theta=None):
+def diagonal_contraction(tables, weight):
+    """The diagonal ``d[i, j, l] = sum_q t_r[i, q_r] t_theta[j, q_theta] t_zeta[l, q_zeta] w[q]`` of a sum-factorised
+    form on a tensor-product block of coefficients, from ``tables``, the products of the row and the column tables
+    of each axis, and the weight ``w`` on the quadrature grid, quadrature weights included."""
+    return jnp.einsum('ia,jb,kd,abd->ijk', *tables, weight)
+
+
+def build_mass_diagonal(seq, k, c, theta=None, weight=None):
     """Return the diagonal of component ``c`` of ``M_k`` on the installed geometry, shape ``(n_r, n_theta, n_zeta)``
     of the component's tensor-product coefficients.
 
     With ``theta`` (a knot insertion ``R``, :func:`mrx.extraction_operators.prolongation`) the theta functions are
-    the coarse ones ``R^T B``, the basis of a ring of a graded space, and the theta axis has their count. The
-    diagonal is computed directly, without applying ``M_k``.
+    the coarse ones ``R^T B``, the basis of a ring of a graded space, and the theta axis has their count. With
+    ``weight`` (on the quadrature grid, quadrature weights included) the diagonal is that of the component's mass
+    with this weight in place of the one of ``M_k``. The diagonal is computed directly, without applying ``M_k``.
     """
-    from mrx.differential_forms import DERIV_AXES  # noqa: PLC0415
-    from mrx.symmetry import mirror_component  # noqa: PLC0415
-    plan, W = seq.mass_plan[k], seq.geometry.mass_weights[k]
+    plan = seq.mass_plan[k]
+    W = seq.geometry.mass_weights[k][..., c, c] if weight is None else weight
     R, T, Z = plan.tables_c
     s = plan.shapes_c[c]
     T_c = T[c][:s[1]] if theta is None else jnp.asarray(theta).T @ T[c][:s[1]]
     # squared basis tables: the row and column bases coincide on the diagonal
-    d = jnp.einsum('ia,jb,kd,abd->ijk', R[c][:s[0]] ** 2, T_c ** 2, Z[c][:s[2]] ** 2, W[..., c, c])
+    d = diagonal_contraction((R[c][:s[0]] ** 2, T_c ** 2, Z[c][:s[2]] ** 2), W)
     # on a half-period sequence d holds twice the half-period integrals. An entry and its mirror
     # image each hold one half of the full integral, so their unsigned mean is the full diagonal.
     return mirror_component(seq, d, DERIV_AXES[k][c])

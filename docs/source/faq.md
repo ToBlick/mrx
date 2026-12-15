@@ -7,9 +7,9 @@ boundary. The domain is the mapped logical cube, its outer surface `r = 1`
 is fixed, the field lives in the Dirichlet 2-form space with `B . n = 0`
 there, and the relaxation velocity is tangent to it. That surface can be
 the last closed surface of a GVEC or VMEC file, as in the tutorials, or lie
-far out in vacuum. The relaxation then decides where the plasma ends: the
-pressure is not prescribed on any surface, and it goes to zero where the
-field carries no current. The plasma edge is an outcome of the run, and so
+far out in vacuum. The relaxation then decides where the plasma ends: by
+default the pressure is not prescribed on any surface, and it goes to zero
+where the field carries no current. The plasma edge is an outcome of the run, and so
 are islands and chaotic regions, which come from the initial field, a seed or
 the resistive drive, since the ideal relaxation keeps the topology up to
 grid-scale effects.
@@ -21,13 +21,17 @@ that surface far enough out that it does not matter.
 
 ## What about pressure?
 
-Pressure is not an input. MRX minimises the magnetic energy under the
-constraint that the field moves with a divergence-free, wall-tangent
+By default pressure is not an input. MRX minimises the magnetic energy under
+the constraint that the field moves with a divergence-free, wall-tangent
 velocity, and the pressure is the Lagrange multiplier of that constraint.
-At a fixed point `J x B = grad p`. There is no prescribed profile `p(Psi)`,
-because there are no flux surfaces for `Psi` to label. The initial field 
+At a fixed point `J x B = grad p`. The initial field 
 sets how much pressure the equilibrium carries, and where the relaxed field 
 has islands or chaotic regions the pressure flattens across them. 
+
+A profile `p*(s)` on the flux label `s` of the field can be prescribed with
+`--pressure.target`, and the run then ends at that pressure
+([Prescribed pressure](relaxation.md#prescribed-pressure)). `--current.target`
+prescribes the current, and `--iota.target` the rotational transform.
 
 Beta is `beta = int p dV / int |B|^2/2 dV`. The field is in tesla and the
 pressure in T^2 (`mu_0 p` with `p` in Pa), so beta is the usual one. In a

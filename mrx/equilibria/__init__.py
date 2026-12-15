@@ -56,7 +56,7 @@ from mrx.paths import data_file
 from mrx.precision import DTYPE
 from mrx.quadrature import composite_quad
 from mrx.symmetry import stellarator_symmetric_scalar, stellarator_symmetry_defect
-from mrx.spline_bases import SplineBasis, basis_derivative_table, knot_vector
+from mrx.spline_bases import SplineBasis, basis_derivative_table, breakpoints, knot_vector
 
 TWO_PI = 2.0 * np.pi
 
@@ -160,7 +160,7 @@ def _rotate_z(angle, v):
 
 #: The smallest degree of the splines in ``zeta`` of a map's frame and of the magnetic axis, and their cells per cell of
 #: the mesh's ``zeta`` splines (:func:`axis_basis`). Two cells per mesh cell give as many unknowns as the Fourier axis
-#: of as many modes as ``zeta`` cells and relax W7-X and HSX as it does; on one cell per mesh cell W7-X reached the
+#: of as many modes as ``zeta`` cells and relax W7-X and HSX as it does. On one cell per mesh cell W7-X reached the
 #: force bar 1 to 21 steps later with an erratic innermost transform moment.
 AXIS_MIN_DEGREE, AXIS_REFINE = 3, 2
 
@@ -172,8 +172,7 @@ def axis_basis(bz):
     mesh and its integrals fall on the field's cells. From degree 3 a curve has a continuous curvature, so the frame of
     the planes normal to it turns continuously and ``dPhi/dzeta`` is continuous across the knots."""
     p = max(AXIS_MIN_DEGREE, bz.p)
-    T = np.asarray(bz.T, dtype=np.float64)
-    bp = np.unique(T[(T >= 0.0) & (T <= 1.0)])
+    bp = breakpoints(bz)
     fine = np.concatenate([np.linspace(a, b, AXIS_REFINE + 1)[:-1] for a, b in zip(bp[:-1], bp[1:])] + [bp[-1:]])
     return SplineBasis(fine.size - 1, p, "periodic", T=jnp.asarray(knot_vector(fine, p, True)))
 
@@ -181,8 +180,7 @@ def axis_basis(bz):
 def axis_quadrature(basis, points):
     """Gauss-Legendre nodes and weights ``(z, w)``, NumPy float64, with ``points`` points on every cell of the periodic
     ``basis``, over one period."""
-    T = np.asarray(basis.T, dtype=np.float64)
-    return composite_quad(np.unique(T[(T >= 0.0) & (T <= 1.0)]), points)
+    return composite_quad(breakpoints(basis), points)
 
 
 def project_curve(basis, z, w, values):
@@ -260,8 +258,7 @@ def map_frame(st, bz, nfp):
     basis = axis_basis(bz)
     if "frame" not in st:
         return cylindrical_frame(basis.n), (0.0, 0.0)
-    T = np.asarray(basis.T, dtype=np.float64)
-    width = np.diff(np.unique(T[(T >= 0.0) & (T <= 1.0)])).max()
+    width = np.diff(breakpoints(basis)).max()
     # enough points for the highest mode's phase across the widest cell
     k = np.abs(np.asarray(st["frame"]["n"], dtype=np.float64)).max() / nfp
     z, w = axis_quadrature(basis, basis.p + 7 + int(np.ceil(TWO_PI * k * width)))
@@ -275,8 +272,7 @@ def map_frame(st, bz, nfp):
 def _angular_coefficients(basis, freqs):
     """The L2 projections of ``exp(2 pi i f theta)`` onto the periodic ``basis``, one row per frequency."""
     freqs = np.asarray(freqs, dtype=np.float64)
-    T = np.asarray(basis.T, dtype=np.float64)
-    bp = np.unique(T[(T >= 0.0) & (T <= 1.0)])
+    bp = breakpoints(basis)
     # enough points for the highest mode's phase across the widest cell
     pts, w = composite_quad(bp, basis.p + 7 + int(np.ceil(TWO_PI * np.abs(freqs).max() * np.diff(bp).max())))
     B = np.asarray(basis.collocation_matrix(jnp.asarray(pts)), dtype=np.float64)
@@ -395,8 +391,8 @@ def build_map(st, seq, nfp=None, stellarator_symmetric=False):
     under ``(theta, zeta) -> (-theta, -zeta)``. This needs uniform angular knots and a stellarator-symmetric state,
     whose frame has that parity already.
 
-    ``info`` holds ``nfp``, the range ``det_range`` of ``det DPhi`` at the sample points, the
-    ``symmetry_defect`` (:func:`mrx.symmetry.stellarator_symmetry_defect`) and the ``frame_error`` of
+    ``info`` holds ``nfp``, the range ``det_range`` of ``det DPhi`` and the ``symmetry_defect`` at the sample points
+    of :func:`map_checks` and the ``frame_error`` of
     :func:`map_frame`. Raises if ``det DPhi`` is not
     positive, which :func:`read_equilibrium` guarantees for a map that does not fold.
     """
@@ -426,13 +422,19 @@ def build_map(st, seq, nfp=None, stellarator_symmetric=False):
     frame, frame_error = map_frame(st, bz, nfp)
     Phi = FrameMap(raw_X1, raw_X2, jnp.zeros_like(raw_X1), jnp.asarray(frame, dtype=float), seq.basis_0.bases[0],
                    nfp, labels)
-    # sample points away from the axis, where det DPhi = 0
+    det_range, symmetry_defect = map_checks(Phi)
+    if not (np.isfinite(det_range).all() and det_range[0] > 0):
+        raise RuntimeError(f"{st['path']}: det DPhi of the spline map in [{det_range[0]:.3e}, {det_range[1]:.3e}] is "
+                           "not positive (a map that folds, or a resolution too coarse for the file)")
+    return Phi, {"nfp": nfp, "det_range": det_range, "symmetry_defect": symmetry_defect, "frame_error": frame_error}
+
+
+def map_checks(Phi):
+    """``(det_range, symmetry_defect)`` of the map ``Phi`` at 64 random logical points away from the axis, where
+    ``det DPhi = 0``, the same points on every call: the range ``(min, max)`` of ``det DPhi`` and the stellarator
+    symmetry defect (:func:`mrx.symmetry.stellarator_symmetry_defect`)."""
     rng = np.random.default_rng(0)
     pts = jnp.asarray(np.column_stack([rng.uniform(0.15, 1.0, 64), rng.uniform(0.0, 1.0, 64),
                                        rng.uniform(0.0, 1.0, 64)]))
     d = np.asarray(jax.vmap(lambda x: det33(jax.jacfwd(Phi)(x)))(pts))
-    if not (np.isfinite(d).all() and d.min() > 0):
-        raise RuntimeError(f"{st['path']}: det DPhi of the spline map in [{d.min():.3e}, {d.max():.3e}] is not "
-                           "positive (a map that folds, or a resolution too coarse for the file)")
-    return Phi, {"nfp": nfp, "det_range": (float(d.min()), float(d.max())),
-                 "symmetry_defect": float(stellarator_symmetry_defect(Phi, pts)), "frame_error": frame_error}
+    return (float(d.min()), float(d.max())), float(stellarator_symmetry_defect(Phi, pts))

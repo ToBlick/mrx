@@ -48,8 +48,7 @@ times for a smooth one, growing like `1 / h`. So the solve for `a` runs in
 two legs. The first stops at a third of the tolerance in its own norm. The
 ratio between that norm and the norm in which the residual counts is read
 off its residual and sets the tolerance of a second solve of that residual.
-One pass of the split then meets the tolerance. The `S_2` multigrid serves
-the middle solve of `L_2`.
+One pass of the split then meets the tolerance.
 
 **Part solves.** The solution of `L_k x = b` is the sum of a co-exact and an exact form, and a right-hand
 side that has only one of them needs fewer solves. `seq.L[k].solve(b, part=...)` says which:
@@ -130,11 +129,12 @@ free spaces (`dp/dn = v . n`).
 
 There is no Krylov solve inside a Krylov solve. Where the weak term
 `M_k G M_{k-1}^{-1} G^T M_k` of `L_k` sits inside an iteration, the mass
-preconditioner replaces `M_{k-1}^{-1}` (`apply_laplacian_approx`). In the
-Newton Hessian a fixed Chebyshev polynomial in the mass atom replaces
-`M_1^{-1}` ([Relaxation](relaxation.md)). Every
-unshifted solve deflates the harmonic forms. Every solve stops on its true
-residual in the mass-atom norm ([Precision](precision.md)).
+preconditioner replaces `M_{k-1}^{-1}` (`apply_laplacian_approx`). The
+Newton Hessian is the exception: each apply holds two k = 1 mass solves to
+`NEWTON_MASS_SOLVE_TOL` (1e-6) ([Relaxation](relaxation.md)). Every
+unshifted solve deflates the harmonic forms. A mass solve stops in the norm
+of its own preconditioner. Every other solve stops on its true residual in
+the mass-atom norm ([Precision](precision.md)).
 
 ## 2. The atoms
 
@@ -162,7 +162,7 @@ small dense products and a pointwise divide per apply. The mass atom is a
 single Kronecker product inside a diagonal sandwich that reproduces
 `diag(M_k)` exactly. Under a natural condition at `r = 1` the surface term
 of the weak block enters the radial stiffness as a rank-one update, scaled
-by `PRODUCTION_BC_SCALE`.
+by `BC_SCALE`.
 
 **Core.** The polar rows ([polar.md](polar.md)) are not tensor-product
 functions. The operator is probed on them in
@@ -221,27 +221,11 @@ more than the atom. The build never forms the full factor either. The probe
 keeps the mass on its own theta band. The factor is computed one group of
 rings at a time and cut to the band before the next group, so the memory of
 the build also grows only like the number of degrees of freedom.
-It is the preconditioner of the mass solves of `k = 1, 2` by default
-(`mass_atom="slab"`, `"lumping"` keeps the atom). A mass solve stops in the
+It is the preconditioner of the mass solves of `k = 1, 2`. A mass solve stops in the
 norm of its own preconditioner, the slab's for `k = 1, 2`. The atom stays the
 norm of the other solves, every `M^{-1}` inside an iteration, and
 `seq.M[k].precondition`.
-The mass polynomial of the Newton system needs an apply that is symmetric to
-round-off, which the float32 slab factors are not: with them the Hessian was
-symmetric only to 2.5e-5 (li383 graded (48,64,24), where its degree fell from 37
-to 9). The scalar masses keep the atom, which is already close to exact there.
-
-**Multigrid for S_2.** The stiffness of the 2-forms, `S_2 = G_2^T M_3 G_2`,
-sees the metric only through the scalar `1 / J` of the 3-form mass, so it
-has none of the skew that limits the atoms. A geometric V-cycle with one
-damped Jacobi step before and after the coarse correction solves it in
-about 10 iterations on every mesh measured (`StiffnessMultigrid`,
-`mrx/multigrid.py`). The levels are coarser sequences on the same map, and
-the transfers are the knot insertions of the coarse splines, exact on
-graded meshes. `seq.build_preconditioners(laplacian_atom="multigrid")` uses
-it for the co-closed `S_2` solves on the Dirichlet 2-forms. These are
-`seq.S[2].solve(b)`, both stiffness solves of the exact part of
-`L_3` and the middle solve of the Hodge split of `L_2`.
+The scalar masses keep the atom, which is already close to exact there.
 
 **The apply.** The three vector components of a 1- or 2-form have slightly
 different grid sizes. The apply pads them to one common size and treats
@@ -264,4 +248,5 @@ A missing atom raises at the solve. Nothing is built on demand. The atom
 payloads are `eqx.Module` pytrees of device arrays applied by one
 module-level jitted function, so a rebuild for a new geometry of the same
 discretisation reuses the compiled program. `test/test_poisson.py` checks
-the Laplacian solves against manufactured solutions on li383, k = 0..3.
+the Laplacian solves against manufactured solutions on the Solov'ev tokamak
+of the test fixtures, k = 0..3.

@@ -42,7 +42,7 @@ def test_slip_move_and_derivative(seq, b0):
     _, T, _ = label(seq, b0, ANISOTROPY)
     mu_file = current_on_label(seq, b0, T, profile_cells(seq))
     slips, mu = build_slips(seq, b0, T, 0.9 * mu_file)
-    move, move_t = slips.maps(seq)
+    move, move_t = slips.maps()
     odd = seq.odd
     M2 = odd.M[2]
     rng = np.random.default_rng(0)
@@ -93,7 +93,7 @@ def test_one_slip_update_zeroes_the_weak_iota_residual(eq, seq, b0):
     (2026-11-24)."""
     s_q, T, _ = label(seq, b0, ANISOTROPY)
     slips, mu = build_slips(seq, b0, T, current_on_label(seq, b0, T, profile_cells(seq)))
-    move = slips.maps(seq)[0]
+    move = slips.maps()[0]
     residual = iota_residual(seq, b0, s_q, eq.iota, mu.size)
     r0 = np.asarray(residual(b0)[0], dtype=float)
     moments = np.abs(np.asarray(iota_residual(seq, b0, s_q, np.zeros_like, mu.size)(b0)[0], dtype=float)).max()
@@ -111,11 +111,11 @@ def test_current_start(seq):
     ``mu0 I*(s) = s (2 - s)``. ``B_J`` has no toroidal flux to round-off. The slip moments of ``B_J`` on that label,
     ``-(B_J, T_j)_M / Z``, are the target's within START_MOMENTS: the enclosed current of ``B_J`` is ``I*`` in the
     weak sense. ``J = sigma B`` is along the vacuum field, so ``B + eps B_J`` is force free to first order in ``eps``:
-    doubling ``eps`` multiplies the force by 4 within 5 %. The vacuum has no poloidal component, so its mean transform
-    (:func:`mrx.flux_label.label_condition`) is zero to the tolerance of the solve of the harmonic form
-    (:data:`mrx.nullspace.HARMONIC_TOL` times the sequence's) plus round-off, and with ``B_J`` it is not."""
+    doubling ``eps`` multiplies the force by 4 within 5 %. The vacuum's mean transform is zero
+    (``test_flux_label.test_mean_transform``). With ``B_J`` it is not: the mean transform
+    (:func:`mrx.flux_label.label_condition`) is above the vacuum's bound, the tolerance of the solve of the harmonic
+    form (:data:`mrx.nullspace.HARMONIC_TOL` times the sequence's) plus round-off."""
     B = vacuum_field(seq, 1.0)
-    iota_vac = label_condition(seq, seq.odd.evaluate_at_quadrature(B, 2))[0]
     s_q = radius_flux(seq, seq.odd.evaluate_at_quadrature(B, 2))
     mu_star = current_target(lambda s: s * (2.0 - s), profile_cells(seq))
     B_J, info = current_start(seq, B, s_q, mu_star)
@@ -127,9 +127,9 @@ def test_current_start(seq):
     F1, F2 = (float(seq.even.l2_norm(compute_force(B + e * B_J, seq)[0], 2)) for e in (eps_, 2 * eps_))
     iota_start = label_condition(seq, seq.odd.evaluate_at_quadrature(B + B_J, 2))[0]
     print(f"\n  Hodge solve {int(info)}, toroidal flux of B_J {flux:.1e}, moments {err:.3e}, force ratio {F2 / F1:.4f}, "
-          f"mean transform {iota_vac:.1e} -> {iota_start:.3e}")
+          f"mean transform {iota_start:.3e}")
     assert info > 0
     assert flux < 1e3 * eps()
     assert err < START_MOMENTS
     assert abs(F2 / F1 - 4.0) < 0.2
-    assert abs(iota_vac) < HARMONIC_TOL * seq.tol + 1e3 * eps() < abs(iota_start)
+    assert HARMONIC_TOL * seq.tol + 1e3 * eps() < abs(iota_start)

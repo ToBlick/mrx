@@ -98,7 +98,7 @@ Newton:
   41 steps.
 - Eisenstat-Walker forcing and a MINRES stagnation exit (2026-10-05): the forcing loosens to 0.5 near li383's floor
   and floors at 2e-9. The stall exit floors at 1e-8 with window 25 or needs 3x the steps on W7-X with window 50.
-- CG-Steihaug and trust-region Newton-CG: solvers_precision.md 8.
+- CG-Steihaug and trust-region Newton-CG: solvers_precision.md 9.
 
 Descent:
 - L-BFGS (2026-08-26 .. 09-17): CG and L-BFGS m = 1 / 3 / 5 / 10 agree to 2e-8 in E on W7-X (8,16,8). On li383
@@ -110,7 +110,7 @@ Descent:
 Helicity:
 - A Dirichlet-H auxiliary field removes 1.7x more energy with a 5x higher force floor from the H_t = 0 wall layer.
   With a Newton direction it does not relax, dt* = 1e-3 every step (2026-09-07/11).
-- Implicit midpoint: solvers_precision.md 8.
+- Implicit midpoint: solvers_precision.md 9.
 
 ## 7. Gauss-Newton direction (li383 and W7-X graded, p = 2 unless stated, 2026-10-18)
 

@@ -48,25 +48,16 @@ def is_uniform_periodic(basis) -> bool:
 COMPONENT_SIGNS = (1.0, -1.0, -1.0)
 
 
-def _component_axis_bases(form, k, c):
-    """The three 1-D bases of component ``c`` of the k-form ``form``."""
-    if k in (0, 3):
-        return [form.Lambda[a] for a in range(3)] if k == 0 else [form.dLambda[a] for a in range(3)]
-    bases = [form.Lambda[a] for a in range(3)] if k == 1 else [form.dLambda[a] for a in range(3)]
-    bases[c] = form.dLambda[c] if k == 1 else form.Lambda[c]
-    return bases
-
-
 def reflection_plan(seq, k):
     """The reflection of the raw k-form coefficients of ``seq``, as a tuple with one entry
     ``(theta permutation, zeta permutation, sign, shape)`` per component. The tuple is hashable
     and is passed to :func:`reflect` as a static argument. Raises ``ValueError`` when an angular
     basis is not uniform periodic."""
-    form = (seq.basis_0, seq.basis_1, seq.basis_2, seq.basis_3)[k]
+    form = seq.forms[k]
     n_comp = 3 if k in (1, 2) else 1
     plan = []
     for c in range(n_comp):
-        bases = _component_axis_bases(form, k, c)
+        bases = form.bases[c].bases
         for axis in (1, 2):
             if not is_uniform_periodic(bases[axis]):
                 raise ValueError("the reflection is an index permutation only on uniform "
@@ -78,24 +69,23 @@ def reflection_plan(seq, k):
     return tuple(plan)
 
 
-@functools.partial(jax.jit, static_argnames=("plan", "signed"))
-def reflect(x, plan, signed=True):
-    """``R x`` for a raw k-form coefficient vector ``x``. With ``signed=False`` the component
-    signs are left out and only the angular indices are permuted."""
+@functools.partial(jax.jit, static_argnames=("plan",))
+def reflect(x, plan):
+    """``R x`` for a raw k-form coefficient vector ``x``."""
     out, off = [], 0
     for perm_t, perm_z, sign, shape in plan:
         n_c = int(np.prod(shape))
         X = x[off:off + n_c].reshape(shape)
         RX = X[:, jnp.asarray(perm_t), :][:, :, jnp.asarray(perm_z)]
-        out.append(((sign if signed else 1.0) * RX).ravel())
+        out.append((sign * RX).ravel())
         off += n_c
     return ds.concatenate(out)
 
 
-def symmetrize(x, plan, parity, signed=True):
+def symmetrize(x, plan, parity):
     """``(x + parity R x) / 2``, the part of the raw k-form coefficient vector ``x`` with the
     given parity. ``parity`` is ``+1`` or ``-1``, a Python int or a traced scalar."""
-    return 0.5 * (x + parity * reflect(x, plan, signed))
+    return 0.5 * (x + parity * reflect(x, plan))
 
 
 def parity_of(x, plan):
@@ -191,7 +181,7 @@ def _free_reflection(seq, k, dirichlet, e):
     # a ring's theta functions on its own count reflect like the raw ones: the knot insertion commutes with
     # the reflection (its subdivision mask is symmetric), so bulk row (c, a, g, l) maps to (c, a, g', l')
     perm, sign = raw_reflection(seq.reflection_plan[k])
-    form = (seq.basis_0, seq.basis_1, seq.basis_2, seq.basis_3)[k]
+    form = seq.forms[k]
     p = form.Lambda[1].p
     n_free = e.forward_shape[0]
     core = np.asarray(seq.core[(k, dirichlet)])

@@ -61,6 +61,7 @@ Level blocks -> strips with band-wise profiles, its / ms:
 - As the preconditioner of the hat operator L^_2 it failed: (12,20,12) 226 -> 1613 its graded, 215 -> 3302
   uniform.
 - Study: `outputs/multipatch/graded/multigrid/NOTES.md`.
+- Never on by default. Removed from main 2026-12-15, kept on the branch `multigrid`.
 
 ## 4. Slab mass model for M_1, M_2 (2026-10-16 .. 18)
 
@@ -109,7 +110,7 @@ Removed because its factors are dense in theta, n^4 storage in all.
 - Theta band on graded M, its / ms: dense 9 / 8.8, half-width 8 14 / 13.9, 4 19 / 21.9, 2 33 / 31. The banded apply
   is launch-bound, so the band saves storage only.
 
-## 6. Boundary-penalty scale, PRODUCTION_BC_SCALE = 3.0 (2026-08-24)
+## 6. Boundary-penalty scale, BC_SCALE = 3.0 (2026-08-24)
 
 Setting: saddle MINRES with the atom as outer Schur block, (12,24,12) p = 3, tol 1e-10, maxiter 10000, free rows
 only. The penalty is alpha_k = <m_k sqrt(g^rr)> / <m_k/J> / h_last times s.

@@ -18,7 +18,7 @@
 #   JOB_NAME     slurm job name and log file stem          (default: run)
 #   OUTSUB       log directory under the runs root         (default: JOB_NAME)
 #                The runs root is $MRX_DATA/runs/mrx if MRX_DATA is set, MRX_ROOT/outputs otherwise.
-#   MRX_ROOT     checkout to run; defaults to the repo containing this file.
+#   MRX_ROOT     checkout to run, by default the repo containing this file.
 #                Also exported as PYTHONPATH so an editable install pinned to
 #                another checkout does not shadow it.
 #   TIMEOUT_MIN  wall time in minutes                     (default: 60)

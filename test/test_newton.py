@@ -16,11 +16,11 @@ Gauss-Newton part, the first term ``||A_u B||^2_M`` of ``E''(0)``.
 MINRES needs a symmetric positive definite preconditioner. The spline atom is ``P = C P_1 C`` with ``P_1`` the
 preconditioner of the 1-form Laplacian and ``C`` real and diagonal on the Fourier modes of the raw 1-forms, so
 ``(x, P x) > 0`` and ``(x, P y) = (y, P x)`` for dual 1-forms ``x``, ``y``. The preconditioners are stored and applied
-in float32 (:data:`mrx.precision.PRECOND_DTYPE`), so the symmetry holds to the round-off of float32.
+in float32 (:data:`mrx.precision.LOW_DTYPE`), so the symmetry holds to the round-off of float32.
 
 A few steps of the gradient descent of the paper take positive steps, lower the energy and keep ``div B`` at round-off
 and the helicity up to grid-scale effects. The ten Newton steps of a run are on the Solov'ev fixture
-(test_solovev.py), where the equilibrium is known.
+(``seq``, :class:`test.solovev.Solovev`), where the equilibrium is known.
 
 The resistive step ``(M_2 + eps L_2) (B_1 - B_0) = -eps L_2 (B_0 - B_ref)`` lowers the distance from the reference
 by its energy identity ``(e_1, M_2 (e_0 - e_1)) = eps ||J(e_1)||^2_M``, ``e = B - B_ref``, ``J`` the weak current.
@@ -29,7 +29,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mrx.precision import PRECOND_DTYPE, eps
+from mrx.precision import LOW_DTYPE, eps
 from mrx.relaxation.loop import TimeStepper, initial_state, radial_cell_sq, relax
 from mrx.relaxation.newton import (NEWTON_PENALTY, atom_profiles, parallel_penalty_profile, second_variation,
                                    spline_preconditioner)
@@ -90,7 +90,7 @@ def test_spline_atom_is_symmetric_positive_definite(seq, b0):
     xPx, yPy, xPy, yPx = float(x @ Px), float(y @ Py), float(x @ Py), float(y @ Px)
     print(f"\n  (x, P x) {xPx:.6e}, (y, P y) {yPy:.6e}, (x, P y) - (y, P x) {xPy - yPx:+.3e}")
     assert xPx > 0.0 and yPy > 0.0
-    assert abs(xPy - yPx) < 1e2 * float(np.finfo(PRECOND_DTYPE).eps) * np.sqrt(xPx * yPy)
+    assert abs(xPy - yPx) < 1e2 * float(np.finfo(LOW_DTYPE).eps) * np.sqrt(xPx * yPy)
 
 
 def test_gradient_descent_descends(seq, b0):

@@ -11,7 +11,6 @@ is the flat record stored as ``params`` in ``relax.json``. :meth:`RelaxConfig.st
 from __future__ import annotations
 
 import os
-import warnings
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from enum import Enum, StrEnum
 from typing import Annotated, Literal, Optional
@@ -128,11 +127,7 @@ class Seed:
     """The factor applied to the whole seed perturbation."""
 
     def __post_init__(self):
-        if self.amplitudes is not None and self.iotas is None:
-            warnings.warn("--seed.amplitudes without --seed.iotas is ignored: the energy criterion sets them",
-                          stacklevel=2)
-            object.__setattr__(self, "amplitudes", None)
-        if self.amplitudes is not None and len(self.amplitudes) != len(self.iotas):
+        if self.amplitudes is not None and (self.iotas is None or len(self.amplitudes) != len(self.iotas)):
             raise ValueError("--seed.amplitudes needs one value per --seed.iotas")
 
     def __bool__(self):
@@ -303,15 +298,10 @@ class RelaxConfig:
         object.__setattr__(self, "budget", replace(b, steps=steps, chunk=chunk))
         if chunk < 1 or steps % chunk:
             raise ValueError("--budget.steps must be a positive multiple of --budget.chunk")
-        if self.pressure and (not d.newton or self.drive):
-            raise ValueError("--pressure.target needs Newton steps (--descent.method newton) and goes without "
-                             "--drive.resistivity")
-        if self.current and (not d.newton or self.drive):
-            raise ValueError("--current.target needs Newton steps (--descent.method newton) and goes without "
-                             "--drive.resistivity")
-        if self.iota and (not d.newton or self.drive):
-            raise ValueError("--iota.target needs Newton steps (--descent.method newton) and goes without "
-                             "--drive.resistivity")
+        for name, target in (("pressure", self.pressure), ("current", self.current), ("iota", self.iota)):
+            if target and (not d.newton or self.drive):
+                raise ValueError(f"--{name}.target needs Newton steps (--descent.method newton) and goes without "
+                                 "--drive.resistivity")
         if self.current and self.iota and not self.current.start:
             raise ValueError("--iota.target and --current.target both set the current: give one, or the current "
                              "target as the start's with --current.start")

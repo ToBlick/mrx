@@ -15,8 +15,9 @@ listed there is reopened only with new measurements.
   only through the masses (`concepts/architecture.md` 1-2).
 - **1-forms covariant, 2-forms contravariant densities.** Products are metric-free L2 loads, so induction conserves
   flux exactly (`concepts/architecture.md` 2).
-- **C^1 polar splines at the axis**, three barycentric functions per `zeta` plane, so a field is smooth where the
-  polar map collapses a ring (`concepts/polar.md` 1-2).
+- **C^K polar splines at the axis**, `(K + 1)(K + 2) / 2` axis functions per `zeta` plane, so a field is smooth where
+  the polar map collapses a ring. The axis order `K` is the spline degree `p` by default, and `K = 1` is the classical
+  C^1 space (`concepts/polar.md` 1-2).
 - **Graded polar spaces** give each ring at least `n_theta r^(1/3)` theta cells. The exponent keeps order 2, and the
   stiffness solves keep flat counts under refinement. The map stays on uniform theta (`map_theta`). The graded
   spaces are an exact subcomplex (`concepts/polar.md` 3). The measured meshes of `docs/research/` are graded.
@@ -48,15 +49,12 @@ listed there is reopened only with new measurements.
   system. Nothing larger than the dense polar core is stored (`concepts/preconditioning.md`, introduction).
 - **Metric-lumping atoms** for every degree: a Kronecker model with axis-mean metric weights, inverted by fast
   diagonalisation, plus the probed polar core. One apply is a few small dense products, and the storage grows like
-  the DoFs (`concepts/preconditioning.md` 2). `PRODUCTION_BC_SCALE = 3.0` for every geometry: the count is
+  the DoFs (`concepts/preconditioning.md` 2). `BC_SCALE = 3.0` for every geometry: the count is
   insensitive over about [2, 8] (`docs/research/preconditioners.md` 6).
-- **The slab model preconditions `M_1`, `M_2`** (`mass_atom="slab"`). It keeps the radial-poloidal coupling of
+- **The slab model preconditions `M_1`, `M_2`**. It keeps the radial-poloidal coupling of
   shaped sections, which the atom loses. Condition number about 3.5 against about 45 for the atom, cut to a theta
   band (`THETA_HALF_WIDTH = 4`) so its memory grows like the DoFs (`concepts/preconditioning.md` 2,
   `docs/research/preconditioners.md` 4).
-- **Multigrid for the co-closed `S_2`**, opt-in (`laplacian_atom="multigrid"`). `S_2` sees the metric only through
-  `1 / J`, and a V-cycle solves it in about 11 iterations on every mesh measured (`concepts/preconditioning.md` 2,
-  `docs/research/preconditioners.md` 3).
 - **Hodge split for `L_1`, `L_2`**: three SPD solves on the stiffnesses instead of a saddle-point system. Each inner
   tolerance follows from how its residual counts in the posed residual, so one pass meets the tolerance
   (`concepts/preconditioning.md` 1).
@@ -86,7 +84,7 @@ listed there is reopened only with new measurements.
 
 ## Relaxation
 
-- **Energy descent along divergence-free, wall-tangent flows**, `dB = G_1 E` with `E = M_1^-1 load(u x B)`. So
+- **Energy descent along divergence-free, wall-tangent flows**, `dB = G_1 E` with `E = M_1^-1 load(u x H)`. So
   `div B` is conserved exactly and the helicity to the solves. The fixed point is `J x B = grad p` with `p` the
   multiplier (`concepts/relaxation.md`, introduction and 2).
 - **The force by the potential route**: one `S_1` solve per step, no pressure solve. It equals the Leray route
@@ -107,8 +105,9 @@ listed there is reopened only with new measurements.
 - **Gradient descent** is the smoothed force, one solve of `M_1 + mu S_1` with `mu = SMOOTHING_C h_r^2`
   (`SMOOTHING_C = 0.075`). It damps the two-cell radial mode on any mesh and commutes with the divergence
   (`concepts/relaxation.md` 2).
-- **Step size**: the exact line search `dt_star`, capped at `CFL = 0.5` logical cells and at 1 with Newton. The
-  maximal step far from equilibrium destroys surfaces (`docs/research/relaxation.md` 2-3).
+- **Step size**: the exact line search `dt_star`, capped at 1 with Newton. The maximal step far from equilibrium
+  destroys surfaces (`docs/research/relaxation.md` 2-3). There is no CFL cap. The step is carried in forward-Euler
+  substeps of at most `CFL = 0.5` logical cells each (`concepts/relaxation.md` 2).
 - **Resistive step** by backward Euler as one 1-form solve of `M_1 + eps S_1`, unconditionally stable with `div B`
   at round-off (`concepts/relaxation.md` "Resistive step and drive").
 - **Island seeds** at every resonance in the iota range, profiles from the energy criterion `a* = -G^-1 g`

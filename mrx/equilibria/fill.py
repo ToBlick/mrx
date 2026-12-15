@@ -98,8 +98,7 @@ def guess_axis(boundary, nfp, n_u=128, n_rho=32, grid=61):
 
 def fill_state(boundary, axis, nfp):
     """The state of the fill (:mod:`mrx.equilibria`): ``X1 = R`` and ``X2 = Z`` per mode as radial splines of degree
-    :data:`DEG` through the fill at :data:`N_RHO` radii, lambda zero, no profiles. ``boundary`` and ``axis`` are
-    kept in the state."""
+    :data:`DEG` through the fill at :data:`N_RHO` radii, lambda zero, no profiles."""
     rho = np.linspace(0.0, 1.0, N_RHO)
     m, n, R, Z = fill_rows(boundary, axis, rho)
     T, cos_R = fit_modes(rho, R, m, DEG)
@@ -109,5 +108,4 @@ def fill_state(boundary, axis, nfp):
     def block(cos, sin):
         return dict(m=m, n=n, cos=cos, sin=sin, deg=DEG, T=T)
 
-    return dict(nfp=int(nfp), X1=block(cos_R, zero), X2=block(zero, sin_Z), LA=block(zero, zero), profiles={},
-                boundary=np.asarray(boundary), axis=np.asarray(axis))
+    return dict(nfp=int(nfp), X1=block(cos_R, zero), X2=block(zero, sin_Z), LA=block(zero, zero), profiles={})

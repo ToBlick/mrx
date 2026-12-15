@@ -48,14 +48,12 @@ PAIRS = _NAME == "float32"
 #: costs conjugacy, not attainable accuracy: the accurate part keeps the residual ``b - A x``. A preconditioner
 #: rounds its input to this and returns its result in the input's precision.
 LOW_DTYPE = jnp.dtype("float32")
-#: The storage precision of the preconditioners, :data:`LOW_DTYPE`.
-PRECOND_DTYPE = LOW_DTYPE
 
 
 def to_precond(tree):
-    """``tree`` with its floating-point arrays in :data:`PRECOND_DTYPE`, the stored form of a preconditioner."""
+    """``tree`` with its floating-point arrays in :data:`LOW_DTYPE`, the stored form of a preconditioner."""
     def cast(a):
-        return a.astype(PRECOND_DTYPE) if isinstance(a, jax.Array) and jnp.issubdtype(a.dtype, jnp.floating) else a
+        return a.astype(LOW_DTYPE) if isinstance(a, jax.Array) and jnp.issubdtype(a.dtype, jnp.floating) else a
     return jax.tree_util.tree_map(cast, tree)
 
 
