@@ -62,15 +62,23 @@ import jax.numpy as jnp
 import numpy as np
 
 from mrx.diagnostics.poincare import chart_velocity, logical_field, to_polar
-from mrx.differential_forms import det33, inv33
-from mrx.equilibria import FrameMap, axis_basis, axis_quadrature, curve_tables, polar_projection, project_curve
+from mrx.differential_forms import inv33
+from mrx.equilibria import (
+    FrameMap,
+    axis_basis,
+    axis_quadrature,
+    curve_tables,
+    map_checks,
+    polar_projection,
+    project_curve,
+)
 from mrx.geometry import SequenceGeometry, map_jacobian_at
 from mrx.nullspace import compute_nullspaces
 from mrx.optimization.shape_ad import frame_geometry
 from mrx.precision import DTYPE, to_working
 from mrx.relaxation.loop import CFL, logical_cfl_weights
 from mrx.relaxation.physics import electric_field
-from mrx.symmetry import stellarator_symmetric_scalar, stellarator_symmetry_defect
+from mrx.symmetry import stellarator_symmetric_scalar
 
 #: The smallest ratio of ``det DPhi`` after and before a move at any quadrature point.
 MIN_DET_RATIO = 0.5
@@ -613,8 +621,8 @@ def axis_normal_map(seq, position):
     ``frame_degree``, ``curve_error``), the tilt of
     the surfaces ``zeta = const`` against the axis before and after, in degrees (:func:`section_tilt`, the largest
     over the Greville planes), the largest ``|f|`` in field periods, the largest distance of a cut point from its
-    plane, the symmetry defect (:func:`mrx.symmetry.stellarator_symmetry_defect`), the range of ``det DPhi`` at the
-    sample points of :func:`mrx.equilibria.build_map` and its smallest value at the quadrature points, and the wall
+    plane, the symmetry defect and the range of ``det DPhi`` at the sample points of :func:`mrx.equilibria.map_checks`
+    and its smallest value at the quadrature points, and the wall
     time."""
     t0 = time.perf_counter()
     bases = seq.basis_0.Lambda
@@ -634,15 +642,12 @@ def axis_normal_map(seq, position):
     Phi = plane_map.with_coordinates(X1, X2, jnp.zeros_like(X1))
     J = np.asarray(frame_geometry(seq, Phi).jacobian_j)
     planes = g[2]
-    rng = np.random.default_rng(0)
-    pts = jnp.asarray(np.column_stack([rng.uniform(0.15, 1.0, 64), rng.uniform(0.0, 1.0, 64),
-                                       rng.uniform(0.0, 1.0, 64)]))
-    d = np.asarray(jax.vmap(lambda y: det33(jax.jacfwd(Phi)(y)))(pts))
+    det_range, symmetry_defect = map_checks(Phi)
     info = dict(frame_splines=int(frame.shape[2]), frame_degree=axis_basis(bases[2]).p, curve_error=curve_error,
                 tilt_before=float(section_tilt(position, planes).max()),
                 tilt_after=float(section_tilt(Phi, planes).max()), shift_max=float(np.abs(v[..., 2]).max()),
-                plane_miss=float(v[..., 3].max()), symmetry_defect=float(stellarator_symmetry_defect(Phi, pts)),
-                det_range=(float(d.min()), float(d.max())), det_quadrature_min=float(J.min()),
+                plane_miss=float(v[..., 3].max()), symmetry_defect=symmetry_defect, det_range=det_range,
+                det_quadrature_min=float(J.min()),
                 seconds=time.perf_counter() - t0)
     if not J.min() > 0:
         raise RuntimeError(f"det DPhi of the map cut by the planes normal to its axis in [{J.min():.3e}, "

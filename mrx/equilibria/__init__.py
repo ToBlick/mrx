@@ -391,8 +391,8 @@ def build_map(st, seq, nfp=None, stellarator_symmetric=False):
     under ``(theta, zeta) -> (-theta, -zeta)``. This needs uniform angular knots and a stellarator-symmetric state,
     whose frame has that parity already.
 
-    ``info`` holds ``nfp``, the range ``det_range`` of ``det DPhi`` at the sample points, the
-    ``symmetry_defect`` (:func:`mrx.symmetry.stellarator_symmetry_defect`) and the ``frame_error`` of
+    ``info`` holds ``nfp``, the range ``det_range`` of ``det DPhi`` and the ``symmetry_defect`` at the sample points
+    of :func:`map_checks` and the ``frame_error`` of
     :func:`map_frame`. Raises if ``det DPhi`` is not
     positive, which :func:`read_equilibrium` guarantees for a map that does not fold.
     """
@@ -422,13 +422,19 @@ def build_map(st, seq, nfp=None, stellarator_symmetric=False):
     frame, frame_error = map_frame(st, bz, nfp)
     Phi = FrameMap(raw_X1, raw_X2, jnp.zeros_like(raw_X1), jnp.asarray(frame, dtype=float), seq.basis_0.bases[0],
                    nfp, labels)
-    # sample points away from the axis, where det DPhi = 0
+    det_range, symmetry_defect = map_checks(Phi)
+    if not (np.isfinite(det_range).all() and det_range[0] > 0):
+        raise RuntimeError(f"{st['path']}: det DPhi of the spline map in [{det_range[0]:.3e}, {det_range[1]:.3e}] is "
+                           "not positive (a map that folds, or a resolution too coarse for the file)")
+    return Phi, {"nfp": nfp, "det_range": det_range, "symmetry_defect": symmetry_defect, "frame_error": frame_error}
+
+
+def map_checks(Phi):
+    """``(det_range, symmetry_defect)`` of the map ``Phi`` at 64 random logical points away from the axis, where
+    ``det DPhi = 0``, the same points on every call: the range ``(min, max)`` of ``det DPhi`` and the stellarator
+    symmetry defect (:func:`mrx.symmetry.stellarator_symmetry_defect`)."""
     rng = np.random.default_rng(0)
     pts = jnp.asarray(np.column_stack([rng.uniform(0.15, 1.0, 64), rng.uniform(0.0, 1.0, 64),
                                        rng.uniform(0.0, 1.0, 64)]))
     d = np.asarray(jax.vmap(lambda x: det33(jax.jacfwd(Phi)(x)))(pts))
-    if not (np.isfinite(d).all() and d.min() > 0):
-        raise RuntimeError(f"{st['path']}: det DPhi of the spline map in [{d.min():.3e}, {d.max():.3e}] is not "
-                           "positive (a map that folds, or a resolution too coarse for the file)")
-    return Phi, {"nfp": nfp, "det_range": (float(d.min()), float(d.max())),
-                 "symmetry_defect": float(stellarator_symmetry_defect(Phi, pts)), "frame_error": frame_error}
+    return (float(d.min()), float(d.max())), float(stellarator_symmetry_defect(Phi, pts))
