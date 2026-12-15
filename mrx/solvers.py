@@ -24,7 +24,7 @@ import jax.numpy as jnp
 import numpy as np
 
 import mrx.double_single as ds
-from mrx.precision import DTYPE, LOW_DTYPE, MAX_PASSES, eps, lift, low, to_working
+from mrx.precision import DTYPE, LOW_DTYPE, MAX_PASSES, PAIRS, eps, lift, low, to_working
 
 
 def preconditioned_cg(A_matvec, b, M, tol, maxiter, x0=None, norm=None):
@@ -237,14 +237,16 @@ def solve_singular_cg(A_matvec, b, vs, *, precond_matvec, tol, maxiter, mass_mat
     :class:`~mrx.double_single.DS` in, a :class:`~mrx.double_single.DS` out. ``x`` is returned in the accurate
     precision.
     """
-    project_primal, project_dual = deflation_projectors(to_working(vs), mass_matvec)
+    # The kernel leaves b and the solution once each, to their own accuracy. p comes out of P in the projected
+    # space, so A p needs no projection, and r stays b - A x. Only double-single kernel vectors have a second,
+    # working-precision pair of projections.
+    exact_primal, exact_dual = deflation_projectors(vs, mass_matvec)
+    project_primal, project_dual = (deflation_projectors(to_working(vs), mass_matvec) if PAIRS
+                                    else (exact_primal, exact_dual))
 
     def P(x):
         return project_primal(precond_matvec(project_dual(x)))
 
-    # The kernel leaves b and the solution once each, to their own accuracy. p comes out of P in the projected
-    # space, so A p needs no projection, and r stays b - A x
-    exact_primal, exact_dual = deflation_projectors(vs, mass_matvec)
     x, info = preconditioned_cg(A_matvec, exact_dual(lift(b)), P, tol, maxiter,
                                 x0=None if x0 is None else project_primal(to_working(x0)), norm=norm)
     return exact_primal(x), info
