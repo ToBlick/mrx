@@ -169,7 +169,8 @@ def test_the_exact_targets_are_a_fixed_point(eq, seq, b0):
 
     def rebuild(state, it):
         s_q, T, _ = label(seq, state.B_n, ANISOTROPY)
-        shells, _ = build_shells(seq, state.B_n, s_q, p_star(s_q), ts.newton_penalty, ts.newton_mass_solve_tol)
+        shells, _ = build_shells(seq, state.B_n, s_q, p_star(s_q), ts.newton_penalty, ts.newton_mass_solve_tol,
+                                 profile_cells(seq))
         ts_k = ts.with_shells(shells)
         slips, target[0], rec, columns[0] = iota_newton(seq, state.B_n, T, s_q, iota_star, ts_k, target[0],
                                                         C=columns[0])

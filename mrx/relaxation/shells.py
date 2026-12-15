@@ -173,15 +173,15 @@ def _shell_parts(seq, B, Xi, p_q, kappa, mass_tol):
     return g_p, 0.5 * (D + D.T)
 
 
-def build_shells(seq, B, s_q, p_q, kappa, mass_tol, cells=None):
+def build_shells(seq, B, s_q, p_q, kappa, mass_tol, cells):
     """``(shells, info)``: the :class:`Shells` at the field ``B``, with the flux label ``s_q`` and the target ``p_q``
     (mu0 p) at the quadrature points, the penalty ``kappa`` and mass-solve tolerance of the Newton operator, on the
-    profile space of ``cells`` cells (:func:`profile_cells` of ``seq`` unless given), and the signed counts of the ``K - 1`` Poisson solves of
+    profile space of ``cells`` cells, and the signed counts of the ``K - 1`` Poisson solves of
     :func:`shell_gradients`. Those solves are most of the cost, 200 to 420 conjugate gradients each, then one
     Hessian apply per shell for the block. The pressure part is ``int p* div xi_k dV``, the target's work along
     ``xi_k``."""
     even = seq.even
-    K = (profile_cells(seq) if cells is None else cells) + PROFILE_DEGREE
+    K = cells + PROFILE_DEGREE
     Q = jnp.asarray(np.linalg.qr(np.eye(K) - 1.0 / K)[0][:, :K - 1])
     m = even._scalar_load_values(jnp.ones_like(s_q), 3)          # the integrals of the basis functions
     e = even.M[3].solve(m)

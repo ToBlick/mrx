@@ -512,12 +512,11 @@ def iota_newton(seq, B, T, s_q, iota, ts, mu_star, shift=None, C=None):
 
 
 @eqx.filter_jit
-def current_on_label(seq, B, T, cells=None):
+def current_on_label(seq, B, T, cells):
     """The moments ``mu_j = -(B, T_j)_M / Z`` of the field ``B`` on the label of the temperature ``T``, the local means
     ``int M_j(s) mu0 I(s) ds`` of the net toroidal current inside the label's surfaces (T m, along ``+zeta``), on the
-    profile space of ``cells`` cells (:func:`~mrx.relaxation.shells.profile_cells` of ``seq`` unless given). ``T_j``
-    are the field changes of the slips (:func:`slip_changes`) and ``Z`` the ``zeta`` extent of the integrals."""
-    cells = profile_cells(seq) if cells is None else cells
+    profile space of ``cells`` cells. ``T_j`` are the field changes of the slips (:func:`slip_changes`) and ``Z`` the
+    ``zeta`` extent of the integrals."""
     return _slip_parts(seq, B, slip_changes(seq, _label_of(seq, B, T), cells + PROFILE_DEGREE))[0]
 
 
@@ -566,10 +565,9 @@ def spline_centres(n_mu):
     return np.sqrt(np.array([knots[j:j + d.p + 2].mean() for j in range(d.n)]))
 
 
-def load_current_target(seq, spec, B_file, scale=1.0, T=None, anisotropy=ANISOTROPY, label_tol=LABEL_TOL,
-                        cells=None):
-    """The moments ``mu*`` (:func:`current_target`) on the profile space of ``cells`` cells
-    (:func:`~mrx.relaxation.shells.profile_cells` of ``seq`` unless given) of the current target
+def load_current_target(seq, spec, B_file, scale=1.0, T=None, anisotropy=ANISOTROPY, label_tol=LABEL_TOL, *,
+                        cells):
+    """The moments ``mu*`` (:func:`current_target`) on the profile space of ``cells`` cells of the current target
     ``spec``, times ``scale``: ``"file"``, the
     current of the geometry file's field ``B_file`` on its flux label (temperature ``T``, solved if not given with
     ``anisotropy`` to ``label_tol``), or a VMEC input namelist with ``NCURR = 1`` (its ``mu0 I(s)`` along ``phi``,
@@ -585,4 +583,4 @@ def load_current_target(seq, spec, B_file, scale=1.0, T=None, anisotropy=ANISOTR
     if nl.ncurr == 0:
         raise ValueError(f"{spec}: NCURR = 0 prescribes iota, a target of the twist (--iota.target), not a current")
     sign = float(np.sign(nl.phiedge) * np.sign(jnp.sum(seq.quad.w * B_jk[:, 2])))
-    return current_target(lambda s: scale * sign * nl.current(s), profile_cells(seq) if cells is None else cells)
+    return current_target(lambda s: scale * sign * nl.current(s), cells)

@@ -35,7 +35,7 @@ def test_shell_velocity_and_row(seq, b0):
     # a target that is a 3-form: int p* div xi dV = p3 . M_3 G_2 xi
     p3 = even.M[3].solve(even._scalar_load_values(1.0 - s, 3))
     p_q = even.evaluate_at_quadrature(p3, 3)[:, 0] / seq.jacobian_j
-    shells, info = build_shells(seq, b0, s, p_q, NEWTON_PENALTY, NEWTON_MASS_SOLVE_TOL)
+    shells, info = build_shells(seq, b0, s, p_q, NEWTON_PENALTY, NEWTON_MASS_SOLVE_TOL, profile_cells(seq))
     Xi = shells.Xi
     K = profile_cells(seq) + PROFILE_DEGREE
     Q = jnp.asarray(np.linalg.qr(np.eye(K) - 1.0 / K)[0][:, :K - 1])     # the combinations of build_shells
