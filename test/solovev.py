@@ -42,7 +42,8 @@ import numpy as np
 from numpy.polynomial import chebyshev as cheb
 from scipy.io import netcdf_file
 
-MU0 = 4e-7 * np.pi
+from mrx.equilibria.indata import MU0
+
 #: Points of the loop integrals in ``u`` and the degree of the interpolants in ``psi``.
 N_U, DEG_PSI = 512, 48
 #: The share of the exact poloidal field in the start of a relaxation (:meth:`Solovev.start`).

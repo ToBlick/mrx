@@ -21,6 +21,8 @@ from __future__ import annotations
 import numpy as np
 from scipy.io import netcdf_file
 
+from mrx.equilibria.indata import MU0
+
 TWO_PI = 2.0 * np.pi
 NFP = 2
 
@@ -192,7 +194,7 @@ class Sheared:
         phi = np.interp(rho, self._rho, self._phi)
         q, a = self._derivs(self.k_b * np.maximum(rho, 1e-12))
         iotaf = a / q
-        presf = (self.kappa / self.lam) ** 2 * self.k_b ** 2 / 2 * (1.0 - s) / (4e-7 * np.pi)
+        presf = (self.kappa / self.lam) ** 2 * self.k_b ** 2 / 2 * (1.0 - s) / MU0
         with netcdf_file(path, "w") as f:
             f.createDimension("radius", ns)
             f.createDimension("mn_mode", len(xm))
@@ -225,7 +227,7 @@ class Sheared:
         row = lambda v: " ".join(f"{x:.17g}" for x in v)  # noqa: E731
         lines = [f"NFP = {NFP}", f"PHIEDGE = {float(self.phi_edge)!r}", "NCURR = 0",
                  "PMASS_TYPE = 'cubic_spline'", f"AM_AUX_S = {row(s)}",
-                 f"AM_AUX_F = {row(self.mu0_p_of_s(s) / (4e-7 * np.pi))}",
+                 f"AM_AUX_F = {row(self.mu0_p_of_s(s) / MU0)}",
                  "PIOTA_TYPE = 'cubic_spline'", f"AI_AUX_S = {row(s)}", f"AI_AUX_F = {row(self.iota(s))}"]
         lines += [f"RBC({int(n) // NFP},{int(m)}) = {float(r)!r}  ZBS({int(n) // NFP},{int(m)}) = {float(z)!r}"
                   for m, n, r, z in zip(xm, xn, rmnc[0], zmns[0]) if abs(r) > 1e-14 or abs(z) > 1e-14]

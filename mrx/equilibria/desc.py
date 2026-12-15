@@ -32,7 +32,7 @@ from __future__ import annotations
 import h5py
 import numpy as np
 from numpy.polynomial import Chebyshev
-from scipy.constants import mu_0
+from scipy.constants import mu_0           # DESC's (CODATA), not VMEC's mrx.equilibria.indata.MU0
 from scipy.interpolate import BSpline, make_interp_spline
 from scipy.special import eval_jacobi
 

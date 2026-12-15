@@ -197,10 +197,10 @@ def load_target(seq, spec, scale=1.0):
     ``scale``: ``"file"`` (the geometry file's pressure) or a VMEC input namelist (its pressure profile,
     :meth:`mrx.equilibria.indata.Indata.pressure`), evaluated at the labels it is given. The constant of a profile is
     removed so that it vanishes on the wall (a uniform pressure does no work on a fixed wall)."""
-    from mrx.equilibria.indata import read_indata
+    from mrx.equilibria.indata import MU0, read_indata
     if spec == "file":
         p_r = seq.equilibrium["profiles"]["pressure"]               # Pa, a function of r = sqrt(s)
-        return lambda s: jnp.asarray(scale * 4e-7 * np.pi * (p_r(np.sqrt(np.asarray(s))) - float(p_r(1.0))))
+        return lambda s: jnp.asarray(scale * MU0 * (p_r(np.sqrt(np.asarray(s))) - float(p_r(1.0))))
     indata = read_indata(spec)                                      # mu0 p in T^2
     return lambda s: jnp.asarray(scale * (indata.pressure(np.asarray(s)) - indata.pressure(1.0)))
 
