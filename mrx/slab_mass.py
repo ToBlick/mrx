@@ -44,14 +44,13 @@ import jax
 import jax.numpy as jnp
 
 from mrx.extraction_operators import ring_layout
-from mrx.precision import PRECOND_DTYPE, eps
+from mrx.precision import LOW_DTYPE, eps
 from mrx.metric_lumping import PROBE_BATCH, _kron_mass_model_1d
 from mrx.pytree import register_arrays
 
-#: Storage precision of the slab factors, :data:`mrx.precision.PRECOND_DTYPE`. The vectors and the solves
-#: stay in float64, the sweeps run in this precision. With float32 the condition number is unchanged (li383
-#: (48,64,24): 3.48 both), the apply reads half the data and the M_1 solve is 4-16 % faster than with float64.
-FACTOR_DTYPE = PRECOND_DTYPE
+# The slab factors are stored and swept in LOW_DTYPE, float32, like every preconditioner. The vectors and the solves
+# keep the working precision. Against float64 factors the condition number is unchanged (li383 (48,64,24): 3.48
+# both), the apply reads half the data and the M_1 solve is 4-16 % faster.
 
 #: Half-width of the theta band the factor is cut to: entries of a factor block whose two degrees of freedom are more
 #: than this many theta indices apart (periodic) are dropped, and the blocks are stored row by row with their kept
@@ -394,7 +393,7 @@ class SlabMass:
             mz = np.asarray(mass_1d[group[0]][2])
             d = np.sqrt(np.diag(mz))
             tinv[g * nz:(g + 1) * nz, g * nz:(g + 1) * nz] = np.linalg.inv(mz / np.outer(d, d))
-        self._tinv = jnp.asarray(tinv, FACTOR_DTYPE)
+        self._tinv = jnp.asarray(tinv, LOW_DTYPE)
         idx_all = [np.pad(idx, ((0, 0), (0, ns - idx.shape[1]), (0, b - idx.shape[2])), constant_values=n)
                    for idx, _ in layouts]
         # block-major storage, so that each sweep step reads one contiguous block
@@ -423,7 +422,7 @@ class SlabMass:
                 previous[g] = following
             Linv, B, B_next = (jnp.concatenate(a) for a in (Linv, B, B_next))
             steps.append(_banded(Linv, B, B_next, mL[:, s], mB[:, s], mB[:, s + 1] if s + 1 < ns else None,
-                                 FACTOR_DTYPE, first=s == 0))
+                                 LOW_DTYPE, first=s == 0))
         forward, backward = zip(*steps)
         self._band = (forward, backward[1:], backward[:1])
 

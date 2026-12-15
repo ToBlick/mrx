@@ -81,7 +81,7 @@ AXIS_NEWTON_STEPS, AXIS_NEWTON_TOL = 20, 1e-10
 #: :func:`harmonic_build` stop. From the planes phi = const of the boundary meshes it fell 0.29 -> 1.6e-2 -> 1.6e-5 ->
 #: 2.5e-7 (li383 (48,64,24)), 0.35 -> 3.1e-2 -> 9.5e-5 -> 2.3e-7 (W7-X (24,48,28)), 0.65 -> 9.3e-2 -> 2.4e-3 -> 5.3e-6
 #: (HSX (32,64,36)), three moves each (2026-11-19).
-HARMONIC_TOL = 1e-5
+HARMONIC_DISTANCE_TOL = 1e-5
 
 def extended(Phi, x):
     """The map ``Phi`` at a logical point whose ``zeta`` may leave ``[0, 1)``: one field period on is the point turned
@@ -488,7 +488,7 @@ def harmonic_build(seq):
     the end, the moves' backtracking factors and the wall time.
 
     Each round solves for the misfit ``q`` (one ``L_0`` solve), stops once the distance is below
-    :data:`HARMONIC_TOL` or has not fallen by half, and otherwise installs :func:`harmonic_displacement`. Without a
+    :data:`HARMONIC_DISTANCE_TOL` or has not fallen by half, and otherwise installs :func:`harmonic_displacement`. Without a
     field a move is a change of the map and nothing is carried. The solves need the 0-form preconditioners only, which
     the caller builds before (:func:`mrx.geometry.build_sequence` builds them on the first map, the moves keep them,
     and all of them are built once on the final map). The phi map's preconditioners kept on the harmonic map for the
@@ -499,7 +499,7 @@ def harmonic_build(seq):
     while True:
         q = to_working(harmonic_angle(_angle_space(seq)))
         rec["drift"].append(zeta_harmonic_distance(seq, q)[0])
-        if rec["drift"][-1] < HARMONIC_TOL or (len(rec["drift"]) > 1 and rec["drift"][-1] > 0.5 * rec["drift"][-2]):
+        if rec["drift"][-1] < HARMONIC_DISTANCE_TOL or (len(rec["drift"]) > 1 and rec["drift"][-1] > 0.5 * rec["drift"][-2]):
             break
         Phi, r = harmonic_displacement(seq, q)
         seq.set_geometry(frame_geometry(seq, Phi), keep_preconditioners=True)

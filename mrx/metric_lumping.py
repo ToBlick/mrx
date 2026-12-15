@@ -44,7 +44,7 @@ from mrx.differential_forms import DERIV_AXES
 from mrx.extraction_operators import prolongation, ring_layout
 from mrx.incidence import diff_1d
 from mrx.mass import build_mass_diagonal
-from mrx.precision import PRECOND_DTYPE, eps, lift, sqrt_eps, to_precond, to_working
+from mrx.precision import LOW_DTYPE, eps, lift, sqrt_eps, to_precond, to_working
 from mrx.pytree import register_arrays
 from mrx.symmetry import mirror_component, mirror_zeta_1d
 
@@ -385,11 +385,9 @@ def _dense_symmetric_inverse(block, name):
     if block.size == 0:
         return block
     w, v = jnp.linalg.eigh(block)
-    if not isinstance(w, jax.core.Tracer):
-        floor = eps() * float(w[-1])
-        if not float(w[0]) > floor:
-            raise ValueError(f"the axis block of {name} is not positive definite: its eigenvalues span "
-                             f"[{float(w[0]):.3e}, {float(w[-1]):.3e}]")
+    if not float(w[0]) > eps() * float(w[-1]):
+        raise ValueError(f"the axis block of {name} is not positive definite: its eigenvalues span "
+                         f"[{float(w[0]):.3e}, {float(w[-1]):.3e}]")
     return (v / w) @ v.T
 
 
@@ -605,6 +603,11 @@ class _Strips(eqx.Module):
     d_slot: jnp.ndarray          # (n_e,) the component of each
 
 
+#: An eigenvalue sum of a fast-diagonalisation solve below this times the largest of its block is the kernel (the
+#: constants) and is dropped: 1e-10 in float64.
+KERNEL_DROP = sqrt_eps(6.7e-3)
+
+
 def _interior_solve(p, s, v):
     """The interior solves of all blocks on ``v`` (shape ``(nb, N0, N1, N2)``, zeta already transformed). The
     entries on the strip rings come out meaningless."""
@@ -612,7 +615,7 @@ def _interior_solve(p, s, v):
     if s.lam_r is None:
         return w
     denom = s.lam_r[:, :, None, None] + p.lam[1][:, None, :, None] + p.lam[2][:, None, None, :]
-    null = jnp.abs(denom) < sqrt_eps(6.7e-3) * jnp.max(jnp.abs(denom), axis=(1, 2, 3), keepdims=True)
+    null = jnp.abs(denom) < KERNEL_DROP * jnp.max(jnp.abs(denom), axis=(1, 2, 3), keepdims=True)
     w = jnp.where(null, 0.0, w / jnp.where(null, 1.0, denom))
     return jnp.einsum('bia,bjc,bacd->bijd', s.right_r, p.right[1], w)
 
@@ -761,10 +764,10 @@ def _batch(specs, core, core_inv, n_full, X=None, strips=None):
 def _apply_batched(p, x, core_inv, alpha, shift):
     """Apply the :class:`_Batched` ``p`` to ``x``. ``core_inv`` replaces ``p.core_inv`` when given. ``alpha``
     (per block and axis) weighs the Laplacian's Kronecker terms, ``None`` for all ones. ``shift`` is ``1/eps`` of
-    the shifted-stiffness preconditioner and ``None`` otherwise. It runs in :data:`~mrx.precision.PRECOND_DTYPE`
+    the shifted-stiffness preconditioner and ``None`` otherwise. It runs in :data:`~mrx.precision.LOW_DTYPE`
     and returns the precision of ``x``."""
-    dtype, x = x.dtype, x.astype(PRECOND_DTYPE)
-    core_inv, alpha, shift = (None if v is None else jnp.asarray(v, PRECOND_DTYPE) for v in (core_inv, alpha, shift))
+    dtype, x = x.dtype, x.astype(LOW_DTYPE)
+    core_inv, alpha, shift = (None if v is None else jnp.asarray(v, LOW_DTYPE) for v in (core_inv, alpha, shift))
     nb = p.pre.shape[0]
     xb = jnp.sum(p.in_w * x[p.in_idx], axis=-1).reshape((nb,) + p.N) * p.pre
     if p.strips is not None and shift is None:
@@ -785,7 +788,7 @@ def _block_solve(p, xb, alpha, shift):
         denom = lam[0][:, :, None, None] + lam[1][:, None, :, None] + lam[2][:, None, None, :]
         if shift is None:
             # the kernel (the constants) is dropped
-            null = jnp.abs(denom) < sqrt_eps(6.7e-3) * jnp.max(jnp.abs(denom), axis=(1, 2, 3), keepdims=True)
+            null = jnp.abs(denom) < KERNEL_DROP * jnp.max(jnp.abs(denom), axis=(1, 2, 3), keepdims=True)
             y = jnp.where(null, 0.0, y / jnp.where(null, 1.0, denom))
         else:
             y = shift * y / (denom + shift)

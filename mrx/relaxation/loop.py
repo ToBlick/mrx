@@ -206,7 +206,7 @@ class TimeStepper(eqx.Module):
         hs = even.nullspace(2)
         self.harmonic = hs
         self.harmonic_norm_sq = jnp.asarray([h @ (even.M[2] @ h) for h in hs], dtype=float)
-        if not isinstance(self.harmonic_norm_sq, jax.core.Tracer) and bool((self.harmonic_norm_sq <= 0).any()):
+        if bool((self.harmonic_norm_sq <= 0).any()):
             raise ValueError("the harmonic 2-forms of the sequence are zero: run mrx.nullspace.compute_nullspaces "
                              "before building the TimeStepper")
         # device scalars, not Python floats: a new geometry's h_r must not recompile the chunk
