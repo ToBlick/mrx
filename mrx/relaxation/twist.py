@@ -65,6 +65,7 @@ import numpy as np
 from mrx.flux_label import ANISOTROPY, enclosed_flux, flux_label
 from mrx.operators import _mass, _mass_model
 from mrx.precision import DTYPE, to_working
+from mrx.relaxation.initial_conditions import toroidal_flux
 from mrx.relaxation.physics import current as weak_current
 from mrx.relaxation.shells import LABEL_TOL, PROFILE_DEGREE, profile_basis, profile_cells
 from mrx.solvers import solve_singular_cg
@@ -209,7 +210,7 @@ def current_start(seq, B, s_q, mu_star):
     topology to first order. ``info`` is the signed count of the solve."""
     odd = seq.odd
     Bq = odd.evaluate_at_quadrature(B, 2)
-    phi = jnp.sum(seq.quad.w * Bq[:, 2]) / jnp.sum(seq.quad.w_z)
+    phi = toroidal_flux(seq, B)
     slope = _l2_projection(int(mu_star.size), np.asarray(mu_star, dtype=np.float64)).derivative()
     sigma = jnp.asarray(slope(np.asarray(s_q, dtype=np.float64)), dtype=Bq.dtype) / phi
     a, info = odd.L[1].solve(odd.vector_load_values(sigma[:, None] * Bq, 2, 1), return_info=True)

@@ -31,7 +31,7 @@ import numpy as np
 
 from mrx.differential_forms import DiscreteFunction
 from mrx.equilibria import StateField
-from mrx.flux_label import enclosed_flux, flux_label
+from mrx.flux_label import enclosed_flux, flux_label, mean_transform
 from mrx.relaxation.shells import LABEL_TOL
 from mrx.relaxation.twist import iota_fit
 from mrx.spline_bases import basis_table
@@ -54,23 +54,18 @@ def resonances(iota_lo, iota_hi, nfp, m_max):
     return out
 
 
-def _iota_sign(odd, Bq):
-    """The sign of the field's iota (ratio of poloidal to toroidal flux), from its quadrature values ``Bq``."""
-    w = odd.quad.w
-    return float(jnp.sign(jnp.sum(w * Bq[:, 1]) / jnp.sum(w * Bq[:, 2])))
-
-
 def parallel_seed(seq, B, m, n, a_q):
     """One seed ``dB = curl(A B / |B|)`` on the field ``B``, with ``A = a cos(2 pi (m theta - sigma n zeta))``.
 
-    ``a_q`` are the values of the profile at the quadrature points and ``sigma`` is the sign of the field's iota.
+    ``a_q`` are the values of the profile at the quadrature points and ``sigma`` is the sign of the field's mean
+    transform (:func:`mrx.flux_label.mean_transform`).
     ``dB`` is a 2-form with zero normal component on the wall and exactly zero divergence."""
     odd = seq.odd
     Bq = odd.evaluate_at_quadrature(B, 2)                  # det(DPhi) B^i, shape (n_q, 3)
     g_B = jnp.einsum('qij,qj->qi', odd.metric_jkl, Bq)                     # g_ij B^j times det(DPhi)
     Bhat_cov = g_B / jnp.sqrt(jnp.einsum('qi,qi->q', g_B, Bq))[:, None]    # B_i / |B|, det(DPhi) cancels
     x = odd.quad.x
-    A_par = (a_q * jnp.cos(2.0 * jnp.pi * (m * x[:, 1] - _iota_sign(odd, Bq) * n * x[:, 2])))
+    A_par = (a_q * jnp.cos(2.0 * jnp.pi * (m * x[:, 1] - float(jnp.sign(mean_transform(seq, Bq))) * n * x[:, 2])))
     # project A B / |B| onto the 1-forms with zero tangential trace, so that its curl is divergence-free
     load = odd.vector_load_values(A_par[:, None] * Bhat_cov, 1, 1)
     return odd.G[1] @ odd.M[1].solve(load)
@@ -170,7 +165,7 @@ def energy_seed(seq, B, iotas=None, amplitudes=None, scale=1.0, verbose=True, T=
     shape = (N_R, N_THETA, N_ZETA)
     lam_x = on_grid(jax.jit(jax.vmap(lam))).reshape(shape)
     Bz = on_grid(two_form, B)[:, 2].reshape(shape).mean(axis=(1, 2))
-    s = _iota_sign(odd, odd.evaluate_at_quadrature(B, 2))
+    s = float(jnp.sign(mean_transform(seq, odd.evaluate_at_quadrature(B, 2))))
 
     def normal_field(dBc, m, n, r0):
         br = on_grid(two_form, dBc)[:, 0].reshape(shape)

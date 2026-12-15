@@ -264,22 +264,26 @@ def enclosed_flux_map(seq, T, B_jk):
     return sigma
 
 
+def mean_transform(seq, B_jk):
+    """The mean transform ``iota = nfp int B . grad theta dV / int B . grad zeta dV`` of the field with the reference
+    components ``B_jk`` at the quadrature points, one global ratio of the field's own components with the logical
+    angle ``theta``, the angle about the pole, as the iota loop's integrand
+    (:func:`mrx.relaxation.twist.iota_residual`) has it about the magnetic axis. After the start move of
+    ``--mesh.align`` the pole is the start field's axis. A field with no poloidal component, the vacuum of an
+    axisymmetric domain, has ``iota = 0`` whatever the label."""
+    Bq = jnp.asarray(B_jk)
+    return seq.nfp * jnp.sum(seq.quad.w * Bq[:, 1]) / jnp.sum(seq.quad.w * Bq[:, 2])
+
+
 def label_condition(seq, B_jk):
     """``(iota, a, R)``: the mean transform of the field with the reference components ``B_jk`` at the quadrature
-    points with the radii of its domain, the numbers of the
+    points (:func:`mean_transform`) with the radii of its domain, the numbers of the
     condition ``(iota a / R)^2 >> kperp`` of the flux label. Along a surface of minor radius ``a`` the parallel
     conduction of the ``m = 1`` harmonic of the temperature goes as ``(iota / R)^2``, the perpendicular one as
     ``kperp / a^2``: the label is a flux function only when the first dominates (shearedE's vacuum about 1, W7-X 1e4,
-    Starlite 1e3 times ``kperp = 1e-6``).
-
-    ``iota = nfp int B . grad theta dV / int B . grad zeta dV``, one global ratio of the field's own components with
-    the logical angle ``theta``, the angle about the pole, as the iota loop's integrand
-    (:func:`mrx.relaxation.twist.iota_residual`) has it about the magnetic axis: after the start move of
-    ``--mesh.align`` the pole is the start field's axis. A field with no poloidal component, the vacuum of an
-    axisymmetric domain, has ``iota = 0`` whatever the label. ``R`` is the mean distance of the pole from the axis
-    of the torus, ``a = sqrt(V / (2 pi^2 R))`` from the volume ``V`` of the domain."""
-    Bq = jnp.asarray(B_jk)
-    iota = seq.nfp * jnp.sum(seq.quad.w * Bq[:, 1]) / jnp.sum(seq.quad.w * Bq[:, 2])
+    Starlite 1e3 times ``kperp = 1e-6``). ``R`` is the mean distance of the pole from the axis of the torus,
+    ``a = sqrt(V / (2 pi^2 R))`` from the volume ``V`` of the domain."""
+    iota = mean_transform(seq, B_jk)
     z, w_z = jnp.asarray(seq.quad.x_z), jnp.asarray(seq.quad.w_z)
     pole = jax.vmap(seq.map)(jnp.stack([jnp.zeros_like(z), jnp.zeros_like(z), z], axis=1))
     R = jnp.sum(w_z * jnp.hypot(pole[:, 0], pole[:, 1])) / jnp.sum(w_z)
