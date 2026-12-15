@@ -542,9 +542,7 @@ class DeRhamSequence():
         """The reference components of the k-form ``dofs`` at the quadrature points, shape
         ``(n_q, 3)`` for ``k = 1, 2`` and ``(n_q, 1)`` for ``k = 0, 3``. These are the inputs of
         the ``*_load_values`` methods."""
-        form = (self.basis_0, self.basis_1, self.basis_2, self.basis_3)[k]
-        return evaluate_at_xq(self.E(k).T @ dofs, self._form_comp_info(k), list(form.shape),
-                              self.quad.shape, 3 if k in (1, 2) else 1)
+        return evaluate_at_xq(self.E(k).T @ dofs, self._form_comp_info(k), 3 if k in (1, 2) else 1)
 
     def cross_product_load_values(self, w_jk, u_jk, n, m, k):
         """The integrals of ``w x u`` against the n-form basis, from the quadrature values

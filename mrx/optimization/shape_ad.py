@@ -55,7 +55,7 @@ def _coordinate_derivatives(seq, Phi, second=False):
     """``(X, d1, d2)``: ``(X1, X2, X3)`` of the map ``Phi`` at the quadrature points, ``(n_q, 3)``, their first
     logical derivatives ``d1[q, c, i]``, ``(n_q, 3, 3)``, and with ``second`` their second ones ``d2[q, c, i, j]``,
     ``(n_q, 3, 3, 3)`` (else ``None``)."""
-    prim, _, dprim, _, ddprim, _ = _tables(seq)
+    prim, _, dprim, _, ddprim = _tables(seq)
     tabs = (prim, dprim, ddprim)
     C = jnp.stack([Phi.raw_X1, Phi.raw_X2, Phi.raw_X3])
 
@@ -301,20 +301,18 @@ def normal_field_fraction(seq, h):
 
 
 def _tables(seq):
-    """The 1-D spline tables at the quadrature points that :func:`quasisymmetry_residual` needs, and the
-    quadrature grid shape."""
+    """The 1-D spline tables at the quadrature points that :func:`quasisymmetry_residual` needs."""
     types = seq.basis_0.types
     prim, der, dder = seq.basis_jk, seq.d_basis_jk, seq.dd_basis_jk
     dprim = tuple(_grad_1d(d, t) for d, t in zip(der, types))
     ddprim = tuple(_grad_1d(dd, t) for dd, t in zip(dder, types))
-    return prim, der, dprim, dder, ddprim, (int(prim[0].shape[1]), seq.quad.shape[1], seq.quad.shape[2])
+    return prim, der, dprim, dder, ddprim
 
 
 def _two_form_derivatives(seq, h, tables):
     """``(b, db)``: the logical components ``b`` of the 2-form ``h`` at the quadrature points, ``(n_q, 3)``, and
     their logical derivatives ``db[a, q, i] = d_a b^i``, ``(3, n_q, 3)``."""
-    prim, der, dprim, dder, _, grid = tables
-    shapes = [tuple(int(v) for v in sh) for sh in seq.basis_2.shape]
+    prim, der, dprim, dder, _ = tables
     raw = seq.odd.E(2).T @ h
 
     def info(a):
@@ -327,8 +325,8 @@ def _two_form_derivatives(seq, h, tables):
                 tabs[a] = dprim[a] if a == c else dder[a]
             out.append((c, *tabs))
         return out
-    b = evaluate_at_xq(raw, info(None), shapes, grid, 3)
-    return b, jnp.stack([evaluate_at_xq(raw, info(a), shapes, grid, 3) for a in range(3)])
+    b = evaluate_at_xq(raw, info(None), 3)
+    return b, jnp.stack([evaluate_at_xq(raw, info(a), 3) for a in range(3)])
 
 
 def _residual_terms(seq, h, Phi, tables):

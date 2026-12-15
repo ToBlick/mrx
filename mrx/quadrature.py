@@ -70,20 +70,21 @@ def composite_quad(T, p):
     return ((0.5 * (lo + hi))[:, None] + (0.5 * (hi - lo))[:, None] * xi).ravel(), ((0.5 * (hi - lo))[:, None] * wi).ravel()
 
 
-def evaluate_at_xq(dofs, comp_info, comp_shapes, quad_shape, d):
+def evaluate_at_xq(dofs, comp_info, d):
     """Return the values, shape ``(n_q, d)``, of a form at all quadrature points.
 
     ``dofs`` are the spline coefficients of all components before the extraction ``E`` of the
     sequence (which handles the polar axis and the boundary conditions), that is ``E.T @ dofs``
     for DoFs of the sequence. ``comp_info`` holds for each component the
-    output index it adds to and its 1-D basis values at the quadrature points of each axis.
-    ``comp_shapes`` are the coefficient grid shapes of the components, ``quad_shape`` is
-    ``seq.quad.shape`` and ``d`` the number of output components.
+    output index it adds to and its 1-D basis values at the quadrature points of each axis, ``(n_basis, n_points)``,
+    whose shapes give the component's coefficient grid and the quadrature grid. ``d`` is the number of output
+    components.
     """
+    quad_shape = tuple(int(tab.shape[1]) for tab in comp_info[0][1:])
     f = jnp.zeros((d,) + quad_shape, dtype=dofs.dtype)
     offset = 0
-    for c, (out_dim, R, T, Z) in enumerate(comp_info):
-        s = comp_shapes[c]
+    for out_dim, R, T, Z in comp_info:
+        s = (R.shape[0], T.shape[0], Z.shape[0])
         n_c = s[0] * s[1] * s[2]
         V = dofs[offset:offset + n_c].reshape(s)
         val = jnp.einsum('ijk,ia,jb,kc->abc', V, R, T, Z)

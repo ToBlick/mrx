@@ -80,7 +80,7 @@ def _derivatives_at_quadrature(view, dofs, k):
                     tables.append(view.dd_basis_jk[a] if a in deriv
                                   else basis_derivative_table(view.basis_0.Lambda[a], x[a]))
             info.append((comp, *tables))
-        out.append(evaluate_at_xq(c_dofs, info, list(form.shape), view.quad.shape, 3))
+        out.append(evaluate_at_xq(c_dofs, info, 3))
     return jnp.stack(out, axis=1)
 
 
