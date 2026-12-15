@@ -110,7 +110,7 @@ Removed because its factors are dense in theta, n^4 storage in all.
 - Theta band on graded M, its / ms: dense 9 / 8.8, half-width 8 14 / 13.9, 4 19 / 21.9, 2 33 / 31. The banded apply
   is launch-bound, so the band saves storage only.
 
-## 6. Boundary-penalty scale, PRODUCTION_BC_SCALE = 3.0 (2026-08-24)
+## 6. Boundary-penalty scale, BC_SCALE = 3.0 (2026-08-24)
 
 Setting: saddle MINRES with the atom as outer Schur block, (12,24,12) p = 3, tol 1e-10, maxiter 10000, free rows
 only. The penalty is alpha_k = <m_k sqrt(g^rr)> / <m_k/J> / h_last times s.

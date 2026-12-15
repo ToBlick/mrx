@@ -56,9 +56,11 @@ from mrx.symmetry import mirror_component, mirror_zeta_1d
 #: stay in use afterwards (2026-10-12). Set it with the environment variable ``MRX_PROBE_BATCH``.
 PROBE_BATCH = int(os.environ.get("MRX_PROBE_BATCH", "8"))
 
-#: Empirical factor on the boundary term of the Laplacian preconditioner under natural boundary
-#: conditions. Three times the exact surface integral gave the smallest condition number.
-PRODUCTION_BC_SCALE = 3.0
+#: Empirical factor on the exact surface integral in the boundary term of the Laplacian preconditioner under
+#: natural boundary conditions. The iteration counts are insensitive to it over about [2, 8]. Over the geometries
+#: and degrees of the study, the excess of the counts over each case's own optimum, geomean of the worst geometry,
+#: is 1.27x at 3, 1.36x at 2, 1.21x at 4 and 1.38x at 8 (docs/research/preconditioners.md section 6, 2026-08-24).
+BC_SCALE = 3.0
 
 #: Exponent of the angular profile of the stiffness diagonal in the diagonal scaling of the Laplacian atom
 #: (:func:`_angular_profile`). On graded li383 (18,32,12) the co-exact S_1 takes 50 / 42 / 42 / 49 iterations at
@@ -184,7 +186,7 @@ def _face_term(seq, k, c, window):
     ``e`` holds the derivative splines at ``r = 1`` and ``h`` is the width of the last element.
     ``alpha`` is the surface average of the component's mass weight times ``sqrt(g^{rr})``,
     relative to the part of that weight the diagonal scaling already carries, times
-    :data:`PRODUCTION_BC_SCALE`.
+    :data:`BC_SCALE`.
     """
     fields = weight_fields(seq)
     ginv, met, jac = fields["ginv_aa"], fields["met_aa"], fields["jac"]
@@ -195,7 +197,7 @@ def _face_term(seq, k, c, window):
         return jnp.einsum('rs,r,s->', field[-1], wy, wz) / norm
 
     m_k = mass_weight(k, met[c], ginv[c], jac)
-    alpha = fm(m_k * jnp.sqrt(ginv[0])) / fm(m_k / jac) * PRODUCTION_BC_SCALE
+    alpha = fm(m_k * jnp.sqrt(ginv[0])) / fm(m_k / jac) * BC_SCALE
     dlam = seq.basis_0.dLambda[0]
     # a clamped spline at exactly x = 1 takes the wrong branch: sample just inside the last element
     end = 1.0 - sqrt_eps() * _h_last(seq) if dlam.type != "periodic" else 0.0

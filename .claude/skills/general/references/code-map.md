@@ -68,7 +68,7 @@ full-period sequences where both views are the sequence. A state without the sym
 
 Which solve uses which method and preconditioner: the table in `concepts/preconditioning.md` 1.
 
-- Atoms: `mrx/metric_lumping.py` (`MetricLumpingMass`, `MetricLumpingLaplacian`, `PRODUCTION_BC_SCALE`,
+- Atoms: `mrx/metric_lumping.py` (`MetricLumpingMass`, `MetricLumpingLaplacian`, `BC_SCALE`,
   `STIFFNESS_PROFILE_EXPONENT`). Applied as one batch over the components (`_Batched`, `_apply_batched`).
   `ReducedAtom(atom, X)` for the parity views. The axis block is probed in batches of `PROBE_BATCH` (default 8,
   `MRX_PROBE_BATCH`).

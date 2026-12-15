@@ -162,7 +162,7 @@ small dense products and a pointwise divide per apply. The mass atom is a
 single Kronecker product inside a diagonal sandwich that reproduces
 `diag(M_k)` exactly. Under a natural condition at `r = 1` the surface term
 of the weak block enters the radial stiffness as a rank-one update, scaled
-by `PRODUCTION_BC_SCALE`.
+by `BC_SCALE`.
 
 **Core.** The polar rows ([polar.md](polar.md)) are not tensor-product
 functions. The operator is probed on them in
