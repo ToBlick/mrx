@@ -517,15 +517,12 @@ def build_extraction(form, dirichlet, counts, order):
     """
     p = form.Lambda[1].p
     m0 = int(_counts(form, counts)[order + 1])
-    rows, cols, data, core = [], [], [], []
+    rows, cols, data = [], [], []
 
     def append(row, col_idx, values):
         col_idx = np.asarray(col_idx, dtype=np.int32).reshape(-1)
         values = np.asarray(values, dtype=np.float64).reshape(-1)
         valid = values != 0.0
-        if not np.any(valid):
-            return
-        core.append(int(row))
         rows.append(np.full(int(np.count_nonzero(valid)), row, dtype=np.int32))
         cols.append(col_idx[valid])
         data.append(values[valid])
@@ -541,6 +538,8 @@ def build_extraction(form, dirichlet, counts, order):
                         i, j = np.nonzero(fine)
                         append(row0 + m, raw_index(form, c, i, j, m), fine[i, j])
                 row0 += n_layers
+    # every axis row holds a nonzero entry, so the core rows are all rows before the first ring
+    core = np.arange(row0, dtype=np.int32)
 
     for c, a, m, derivative, first, nz in ring_layout(form, dirichlet, counts, order):
         R = prolongation(m, form.shape[c][1], p, derivative)
@@ -552,7 +551,7 @@ def build_extraction(form, dirichlet, counts, order):
         row0 = first + m * nz
 
     e = summed_coo(np.concatenate(rows), np.concatenate(cols), np.concatenate(data), (row0, form.n))
-    return e, np.unique(np.asarray(core, dtype=np.int32))
+    return e, core
 
 
 def get_xi(nt, p):
