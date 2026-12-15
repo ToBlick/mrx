@@ -301,17 +301,21 @@ def build_slips(seq, B, T, mu_star):
     return Slips(T_slip, g, jnp.asarray(np.linalg.inv(np.asarray(D, dtype=np.float64)))), mu
 
 
-def _flux_densities(seq, B0):
-    """The function ``B -> (dpsi, dphi)``: the poloidal and the toroidal flux densities of the 2-form ``B`` at the
-    quadrature points, ``J B . grad theta_a`` and ``J B . grad zeta`` times the quadrature weights over the ``zeta``
-    extent ``Z``, ``theta_a`` the angle about the magnetic axis of ``B0`` (:func:`_axis_angle_gradient`)."""
+def _flux_densities(seq, B0, s_q, n_mu):
+    """``(M, densities)``: the table ``M`` ``(n_mu, n_q)`` of the ``n_mu`` splines ``M_j`` on the label ``s_q`` of
+    ``B0`` and the function ``B -> (dpsi, dphi, Phi)``, the poloidal and the toroidal flux densities of the 2-form
+    ``B`` at the quadrature points, ``J B . grad theta_a`` and ``J B . grad zeta`` times the quadrature weights over
+    the ``zeta`` extent ``Z``, with their toroidal flux ``Phi`` per unit ``zeta``. ``theta_a`` is the angle about the
+    magnetic axis of ``B0`` (:func:`_axis_angle_gradient`)."""
+    M = jnp.asarray(basis_table(_derivatives(n_mu), jnp.asarray(s_q)))
     d_r, d_t, d_z = (jnp.asarray(c) for c in _axis_angle_gradient(seq, B0))
     w = jnp.asarray(np.asarray(seq.quad.w) / np.sum(np.asarray(seq.quad.w_z)))
 
     def densities(B):
         Bq = seq.odd.evaluate_at_quadrature(B, 2)
-        return w * (Bq[:, 0] * d_r + Bq[:, 1] * d_t + Bq[:, 2] * d_z), w * Bq[:, 2]
-    return densities
+        dphi = w * Bq[:, 2]
+        return w * (Bq[:, 0] * d_r + Bq[:, 1] * d_t + Bq[:, 2] * d_z), dphi, jnp.sum(dphi)
+    return M, densities
 
 
 def transform_moments(seq, B0, s_q, n_mu):
@@ -319,12 +323,10 @@ def transform_moments(seq, B0, s_q, n_mu):
     ``w_j = int M_j(s) B . grad zeta dV / (Z Phi)``, the poloidal flux (times ``nfp``) and the toroidal flux weighted by
     the ``n_mu`` splines ``M_j`` on the label ``s_q`` of ``B0``, in units of the toroidal flux ``Phi`` per unit
     ``zeta`` (:func:`iota_residual`). ``m_j / w_j`` is the transform over the support of ``M_j``."""
-    M = jnp.asarray(basis_table(_derivatives(n_mu), jnp.asarray(s_q)))
-    densities = _flux_densities(seq, B0)
+    M, densities = _flux_densities(seq, B0, s_q, n_mu)
 
     def moments(B):
-        dpsi, dphi = densities(B)
-        phi = jnp.sum(dphi)
+        dpsi, dphi, phi = densities(B)
         return M @ (seq.nfp * dpsi) / phi, M @ dphi / phi
     return moments
 
@@ -348,13 +350,11 @@ def iota_residual(seq, B0, s_q, iota, n_mu):
     division by ``s``. ``B`` enters linearly through the fluxes, ``1 / Phi`` aside, and the label and the axis are
     those of ``B0``, held, so a derivative in ``B`` is the change of the fluxes through the label's level sets. In an
     island band those level sets cross the islands: the residual there is that of the flux through them."""
-    M = jnp.asarray(basis_table(_derivatives(n_mu), jnp.asarray(s_q)))
+    M, densities = _flux_densities(seq, B0, s_q, n_mu)
     i_star = jnp.asarray(np.abs(np.asarray(iota(np.asarray(s_q)), dtype=float)))
-    densities = _flux_densities(seq, B0)
 
     def residual(B):
-        dpsi, dphi = densities(B)
-        phi = jnp.sum(dphi)
+        dpsi, dphi, phi = densities(B)
         sign = jax.lax.stop_gradient(jnp.sign(jnp.sum(dpsi) / phi))
         return M @ (seq.nfp * dpsi - sign * i_star * dphi) / phi, phi
     return residual
