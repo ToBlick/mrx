@@ -320,8 +320,7 @@ def _pair_loop(seq, k, eps, split, b, guess, vs):
     x0 = jnp.zeros(n_k) if guess is None else guess
     p0 = jnp.concatenate([x0, jnp.zeros(n_l)])
     b_packed = ds.concatenate([b, jnp.zeros(n_l)])
-    p, info = refine(None, solve, b_packed, x0=p0, tol=seq.tol, norm=norm,
-                     residual=residual, project=project)
+    p, info = refine(solve, b_packed, x0=p0, tol=seq.tol, norm=norm, residual=residual, project=project)
     return p[:n_k], p[n_k:], info
 
 
