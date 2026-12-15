@@ -223,8 +223,9 @@ def apply_laplacian_approx(seq, operators: SequenceOperators, v, k: int):
 
 def dual_norm(seq, k: int):
     """The norm ``sqrt(r^T P r)`` in which the solves measure a residual ``r`` of the ``k``-form
-    space of ``seq``, where ``P`` is the preconditioner of ``M_k``. It approximates the ``M_k^{-1}``
-    norm uniformly in the mesh size."""
+    space of ``seq``, where ``P`` is the mass atom of ``M_k`` (:class:`~mrx.metric_lumping.MetricLumpingMass`),
+    also for ``k = 1, 2``, whose mass solves the slab model preconditions. It approximates the ``M_k^{-1}`` norm
+    uniformly in the mesh size."""
     P = _seq_atom(seq, "mass", k).apply
 
     def norm(r):

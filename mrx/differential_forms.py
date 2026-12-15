@@ -131,8 +131,7 @@ def det33(mat: jnp.ndarray) -> jnp.ndarray:
 
 
 def adj33(mat: jnp.ndarray) -> jnp.ndarray:
-    """Return the adjugate ``det(A) A^-1`` of a 3x3 matrix. Unlike the inverse it is finite
-    where ``det A = 0``, as on the polar axis."""
+    """Return the adjugate ``det(A) A^-1`` of a 3x3 matrix."""
     m1, m2, m3 = mat[0]
     m4, m5, m6 = mat[1]
     m7, m8, m9 = mat[2]

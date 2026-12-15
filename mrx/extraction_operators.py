@@ -1,10 +1,11 @@
-"""Polar extraction: the spline spaces of the de Rham sequence near the magnetic axis.
+"""Polar extraction: the spline spaces of the de Rham sequence near the polar axis ``r = 0``.
 
 Tensor-product splines in ``(r, theta, zeta)`` are not smooth at the axis ``r = 0``. The
-extraction matrix ``E`` of a k-form space combines the two innermost radial rings of basis
-functions into a few smooth axis functions (Toshniwal et al., CMAME 2017). The rows of ``E`` are the
-extracted basis functions and its columns the raw tensor-product ones, so an extracted DoF vector
-``v`` has the raw coefficients ``E^T v``.
+extraction matrix ``E`` of a k-form space combines the radial rings ``0 .. K`` of basis functions,
+``K`` the axis order (the spline degree ``p`` by default), into a few smooth axis functions
+(:func:`build_extraction`, at ``K = 1`` the C^1 polar splines of Toshniwal et al., CMAME 2017). The
+rows of ``E`` are the extracted basis functions and its columns the raw tensor-product ones, so an
+extracted DoF vector ``v`` has the raw coefficients ``E^T v``.
 
 On a uniform space every other basis function is kept unchanged. On a graded space each radial ring
 of basis functions has its own uniform periodic theta space, with fewer cells near the axis

@@ -1,7 +1,9 @@
 """Approximate inverses of the mass matrices ``M_k`` and the Hodge Laplacians ``L_k``.
 
-These are the preconditioners of every mass and Laplacian solve in MRX. There is one of each
-per form degree ``k`` and space (the Dirichlet space of a sequence and its free view):
+They precondition every Laplacian solve and the mass solves of ``k = 0, 3``. The mass solves of
+``k = 1, 2`` take the slab model of :mod:`mrx.slab_mass`, and the mass atoms stay the norms of the
+other solves and every ``M^{-1}`` inside an iteration. There is one of each per form degree ``k``
+and space (the Dirichlet space of a sequence and its free view):
 
 - :class:`MetricLumpingMass` approximates ``M_k^{-1}``. It also stands in for ``M_{k-1}^{-1}``
   inside the approximate Laplacian the solvers use, so it is part of that operator as well.
@@ -14,7 +16,7 @@ per form degree ``k`` and space (the Dirichlet space of a sequence and its free 
 
 You do not build them yourself: ``DeRhamSequence.build_preconditioners`` builds all of them for
 the installed geometry. They depend on the metric, so call it again after every new map. The
-build probes the operator once per degree of freedom at the magnetic axis and is done once per
+build probes the operator once per degree of freedom at the polar axis ``r = 0`` and is done once per
 geometry, never inside a solve.
 
 The name describes the approximation. Away from the axis the metric coefficients are replaced by
