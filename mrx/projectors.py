@@ -111,7 +111,8 @@ def greville_axes(seq) -> tuple[_GrevilleAxis, _GrevilleAxis, _GrevilleAxis]:
 
 def _greville_moments(fn, rules) -> Array:
     """The integrals of the scalar ``fn`` over every cell of the tensor-product rule ``rules``,
-    ``(n_r, n_t, n_z)``."""
+    ``(n_r, n_t, n_z)``. On an axis with the one-point rule of unit weight the cell is the Greville point itself,
+    so on all three axes the result is the value of ``fn`` at every Greville point."""
     sizes = [xs.shape[0] for xs, _ in rules]
     idx = [i.ravel() for i in jnp.meshgrid(
         *[jnp.arange(n) for n in sizes], indexing='ij')]
@@ -385,15 +386,8 @@ def interpolate(seq: "DeRhamSequence", f, k: int):
     for c in range(3 if k in (1, 2) else 1):
         # per axis: histopolated (span rule, histopolation matrix) or collocated (point, collocation matrix)
         hist = [j in DERIV_AXES[k][c] for j in range(3)]
-        if k == 0:
-            x_r, x_t, x_z = (ax.point_rule[0][:, 0] for ax in axes)
-            r, t, z = jnp.meshgrid(x_r, x_t, x_z, indexing='ij')
-            pts = jnp.stack([r.ravel(), t.ravel(), z.ravel()], axis=-1)
-            m = jax.lax.map(lambda xi: jnp.reshape(f(xi), (1,)), pts,
-                            batch_size=mrx.MAP_BATCH_SIZE_INNER).reshape(len(x_r), len(x_t), len(x_z))
-        else:
-            rules = tuple(ax.span_rule if h else ax.point_rule for ax, h in zip(axes, hist))
-            m = _greville_moments(lambda x, c=c: logical(x)[c], rules)
+        rules = tuple(ax.span_rule if h else ax.point_rule for ax, h in zip(axes, hist))
+        m = _greville_moments(lambda x, c=c: logical(x)[c], rules)
         for j, ax in enumerate(axes):
             m = _solve_tensor_collocation_axis(ax.hist if hist[j] else ax.coll, m, axis=j)
         coeffs.append(m.reshape(-1))
