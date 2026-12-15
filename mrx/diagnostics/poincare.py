@@ -519,6 +519,17 @@ def _rates_iota(rates, nfp):
     return r[:, 0], np.abs(r[:, 1] - r[:, 2])
 
 
+def _lines(rates, esc, periods, steps_per_period, nfp, seed_r, sections):
+    """The per-line entries of a result of :func:`poincare` for lines traced over ``periods`` periods: their winding
+    rates ``rates`` (:func:`_reduced_trace`), the step ``esc`` at which they left the domain (clipped to one past the
+    trace), the logical radii ``seed_r`` of their seeds and their ``sections``."""
+    iota, conv = _rates_iota(rates, nfp)
+    keep = esc > periods * steps_per_period
+    chaotic = conv > CHAOS_TOL_PER_PERIOD / periods
+    return {"iota": iota, "seed_r": seed_r, "keep": keep, "chaotic": chaotic, "shown": keep & ~chaotic,
+            "escape_period": np.where(keep, np.inf, esc / steps_per_period), "sections": sections}
+
+
 def _step_end_crossings(rec, steps_per_period, planes, offsets, n_cross, direction):
     """The crossings ``n = 1 .. n_cross`` of every plane that falls on step ends, the states kept by
     :func:`_reduced_trace` (``rec`` ``(lines, periods, len(offsets), 2)``), as ``{plane: (uv, z)}`` with ``uv``
@@ -702,10 +713,6 @@ def poincare_many(seq, dofs, *, lines=160, periods=400, planes=5, seed=0, names=
         s_f = jnp.concatenate([seeds[f]] + [ro[0][f] for ro in mine])
         rates_f = jnp.concatenate([rates[f, :lines + 1]] + [ro[2][f] for ro in mine])
         esc_f = np.minimum(np.concatenate([esc[f, :lines + 1]] + [ro[3][f] for ro in mine]), lim + 1)
-        escaped = esc_f <= lim
-        iota, conv = _rates_iota(rates_f, nfp)
-        chaotic = conv > CHAOS_TOL_PER_PERIOD / periods
-        keep = ~escaped[1:]
         main = slice(0, lines + 1)
         parts = [crossings(f, rows(rec, f, main, periods), rows(brackets, f, main), rows(reached, f, main),
                            periods - 1, 1)]
@@ -715,11 +722,9 @@ def poincare_many(seq, dofs, *, lines=160, periods=400, planes=5, seed=0, names=
         cr = {plane: tuple(jnp.concatenate([p[plane][c] for p in parts])[1:] for c in (0, 1)) for plane in planes}
         axis = {plane: (parts[0][plane][0][0], parts[0][plane][1][0]) for plane in planes}
         secs = cut(cr, esc_f[1:], S, 1, axis=axis)
-        out = {"iota": iota[1:], "seed_r": np.asarray(s_f[1:, 0]), "keep": keep, "chaotic": chaotic[1:],
-               "shown": keep & ~chaotic[1:], "escape_period": np.where(keep, np.inf, esc_f[1:] / S),
-               "sections": secs,
-               "round": np.concatenate([np.zeros(lines, int)] + [np.full(lines, k + 1) for k in range(len(mine))]),
-               "steps": S, "nfp": nfp, "bz_over_b": bz[f], "walltime": walltime}
+        out = _lines(rates_f[1:], esc_f[1:], periods, S, nfp, np.asarray(s_f[1:, 0]), secs)
+        out.update(round=np.concatenate([np.zeros(lines, int)] + [np.full(lines, k + 1) for k in range(len(mine))]),
+                   steps=S, nfp=nfp, bz_over_b=bz[f], walltime=walltime)
         if n_pad:
             a, b = lines + 1, lines + 1 + n_pad
             lim_p = periods_pad * S
@@ -742,15 +747,9 @@ def poincare_many(seq, dofs, *, lines=160, periods=400, planes=5, seed=0, names=
             for plane, sec in fwd.items():
                 for key in ("R", "Z", "logr", "logth", "logz"):
                     sec[key] = np.concatenate([sec[key], back[plane][key]], axis=1)
-            iota_p, conv_p = _rates_iota(rates[f, a:b], nfp)
-            chaotic_p = conv_p > CHAOS_TOL_PER_PERIOD / periods_pad
-            keep_f, keep_b = esc_pf > lim_p, esc_pb > lim_p
-            escape_p = np.where(keep_f, np.inf, esc_pf / S)
-            escape_p = np.where(keep_f & keep_b, np.inf,
-                                np.minimum(escape_p, np.where(keep_b, np.inf, esc_pb / S)))
-            keep_p = keep_f & keep_b
-            out["padding"] = {"iota": iota_p, "seed_r": np.asarray(pad[:, 0]), "keep": keep_p, "chaotic": chaotic_p,
-                              "shown": keep_p & ~chaotic_p, "escape_period": escape_p, "sections": fwd}
+            # a padding line is kept when it stays inside both ways, and escapes at the earlier of its two escapes
+            out["padding"] = _lines(rates[f, a:b], np.minimum(esc_pf, esc_pb), periods_pad, S, nfp,
+                                    np.asarray(pad[:, 0]), fwd)
         results.append(out)
 
     # the step-size check: up to DRIFT_LINES regular lines of the first round per field, retraced at half the step
