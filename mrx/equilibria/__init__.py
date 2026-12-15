@@ -56,7 +56,7 @@ from mrx.paths import data_file
 from mrx.precision import DTYPE
 from mrx.quadrature import composite_quad
 from mrx.symmetry import stellarator_symmetric_scalar, stellarator_symmetry_defect
-from mrx.spline_bases import SplineBasis, basis_derivative_table, knot_vector
+from mrx.spline_bases import SplineBasis, basis_derivative_table, breakpoints, knot_vector
 
 TWO_PI = 2.0 * np.pi
 
@@ -172,8 +172,7 @@ def axis_basis(bz):
     mesh and its integrals fall on the field's cells. From degree 3 a curve has a continuous curvature, so the frame of
     the planes normal to it turns continuously and ``dPhi/dzeta`` is continuous across the knots."""
     p = max(AXIS_MIN_DEGREE, bz.p)
-    T = np.asarray(bz.T, dtype=np.float64)
-    bp = np.unique(T[(T >= 0.0) & (T <= 1.0)])
+    bp = breakpoints(bz)
     fine = np.concatenate([np.linspace(a, b, AXIS_REFINE + 1)[:-1] for a, b in zip(bp[:-1], bp[1:])] + [bp[-1:]])
     return SplineBasis(fine.size - 1, p, "periodic", T=jnp.asarray(knot_vector(fine, p, True)))
 
@@ -181,8 +180,7 @@ def axis_basis(bz):
 def axis_quadrature(basis, points):
     """Gauss-Legendre nodes and weights ``(z, w)``, NumPy float64, with ``points`` points on every cell of the periodic
     ``basis``, over one period."""
-    T = np.asarray(basis.T, dtype=np.float64)
-    return composite_quad(np.unique(T[(T >= 0.0) & (T <= 1.0)]), points)
+    return composite_quad(breakpoints(basis), points)
 
 
 def project_curve(basis, z, w, values):
@@ -260,8 +258,7 @@ def map_frame(st, bz, nfp):
     basis = axis_basis(bz)
     if "frame" not in st:
         return cylindrical_frame(basis.n), (0.0, 0.0)
-    T = np.asarray(basis.T, dtype=np.float64)
-    width = np.diff(np.unique(T[(T >= 0.0) & (T <= 1.0)])).max()
+    width = np.diff(breakpoints(basis)).max()
     # enough points for the highest mode's phase across the widest cell
     k = np.abs(np.asarray(st["frame"]["n"], dtype=np.float64)).max() / nfp
     z, w = axis_quadrature(basis, basis.p + 7 + int(np.ceil(TWO_PI * k * width)))
@@ -275,8 +272,7 @@ def map_frame(st, bz, nfp):
 def _angular_coefficients(basis, freqs):
     """The L2 projections of ``exp(2 pi i f theta)`` onto the periodic ``basis``, one row per frequency."""
     freqs = np.asarray(freqs, dtype=np.float64)
-    T = np.asarray(basis.T, dtype=np.float64)
-    bp = np.unique(T[(T >= 0.0) & (T <= 1.0)])
+    bp = breakpoints(basis)
     # enough points for the highest mode's phase across the widest cell
     pts, w = composite_quad(bp, basis.p + 7 + int(np.ceil(TWO_PI * np.abs(freqs).max() * np.diff(bp).max())))
     B = np.asarray(basis.collocation_matrix(jnp.asarray(pts)), dtype=np.float64)

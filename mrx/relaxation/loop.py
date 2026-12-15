@@ -38,6 +38,7 @@ from mrx.relaxation.physics import (compute_divergence_norm, compute_helicity, c
                                    induction_field, resistive_step)
 from mrx.relaxation.shells import Shells
 from mrx.relaxation.twist import Slips
+from mrx.spline_bases import breakpoints
 from mrx.timings import compile_seconds
 
 
@@ -476,8 +477,8 @@ def write_checkpoint(path: str, state: State, step: int, seq: DeRhamSequence) ->
         fh.attrs["theta_counts"] = _theta_counts(seq)
         fh.attrs["map_theta"] = int(seq.map_theta)
         fh.attrs["axis_order"] = int(seq.axis_order)
-        for name, bp in zip(_AXES, _breakpoints(seq)):
-            fh.attrs[f"knots_{name}"] = bp
+        for name, b in zip(_AXES, seq.basis_0.bases[0].bases):
+            fh.attrs[f"knots_{name}"] = breakpoints(b)
         for keypath, leaf in leaves:
             fh.create_dataset(jax.tree_util.keystr(keypath).lstrip("."), data=np.asarray(leaf))
 
@@ -485,35 +486,33 @@ def write_checkpoint(path: str, state: State, step: int, seq: DeRhamSequence) ->
 _AXES = ("r", "theta", "zeta")
 
 
-def _breakpoints(seq):
-    """The breakpoints of the three axes of ``seq``, as stored in a checkpoint."""
-    Ts = (np.asarray(b.T, dtype=np.float64) for b in seq.basis_0.bases[0].bases)
-    return [np.unique(T[(T >= 0.0) & (T <= 1.0)]) for T in Ts]
-
-
 def _theta_counts(seq):
     """The theta count of every primal radial basis function of ``seq``, ``n_theta`` on each ring of a uniform space."""
     return np.asarray(seq.theta_counts or (seq.ns[1],) * seq.ns[0], dtype=np.int64)
 
 
+def _discretisation(a):
+    """``(ns, p, nfp, symmetry, graded, map_theta, axis_order)`` of the checkpoint attributes ``a``. A checkpoint
+    written before the graded flag was stored is on a uniform space, one written before ``map_theta`` was stored has
+    the map on ``n_theta`` cells, one written before ``axis_order`` was stored has axis order 1."""
+    return (tuple(int(v) for v in a["resolution"]), int(a["degree"]), int(a["nfp"]), str(a["symmetry"]),
+            bool(a.get("graded", False)), int(a.get("map_theta", a["resolution"][1])), int(a.get("axis_order", 1)))
+
+
 def checkpoint_attrs(path: str) -> dict:
     """Return the discretisation stored in a checkpoint as :func:`mrx.geometry.build_sequence` keywords (``ns``,
-    ``p``, ``knots``, ``symmetry``, ``graded``, ``map_theta``, ``axis_order``), together with ``nfp`` and ``step``.
-    A checkpoint written before the graded flag was stored is on a uniform space, one written before ``map_theta`` was
-    stored has the map on ``n_theta`` cells, one written before ``axis_order`` was stored has axis order 1."""
+    ``p``, ``knots``, ``symmetry``, ``graded``, ``map_theta``, ``axis_order``), together with ``nfp`` and ``step``."""
     with h5py.File(path, "r") as fh:
         a = dict(fh.attrs)
 
-    def breakpoints(name):
+    def knots(name):
         # a uniform axis returns None, because explicit angular knots would switch the half-period reduction off
         bp = np.asarray(a[f"knots_{name}"], dtype=np.float64)
         return None if np.allclose(bp, np.linspace(0.0, 1.0, bp.size)) else [float(v) for v in bp]
 
-    return dict(ns=tuple(int(v) for v in a["resolution"]), p=int(a["degree"]),
-                knots=[breakpoints(name) for name in _AXES],
-                symmetry=str(a["symmetry"]), graded=bool(a.get("graded", False)),
-                map_theta=int(a.get("map_theta", a["resolution"][1])), axis_order=int(a.get("axis_order", 1)),
-                nfp=int(a["nfp"]), step=int(a["step"]))
+    ns, p, nfp, symmetry, graded, map_theta, axis_order = _discretisation(a)
+    return dict(ns=ns, p=p, knots=[knots(name) for name in _AXES], symmetry=symmetry, graded=graded,
+                map_theta=map_theta, axis_order=axis_order, nfp=nfp, step=int(a["step"]))
 
 
 def check_checkpoint(path: str, seq: DeRhamSequence) -> None:
@@ -524,11 +523,11 @@ def check_checkpoint(path: str, seq: DeRhamSequence) -> None:
     other."""
     with h5py.File(path, "r") as fh:
         a = dict(fh.attrs)
-    stored = (tuple(int(v) for v in a["resolution"]), int(a["degree"]), int(a["nfp"]), str(a["symmetry"]),
-              bool(a.get("graded", False)), int(a.get("map_theta", a["resolution"][1])), int(a.get("axis_order", 1)))
+    stored = _discretisation(a)
     # a float32 sequence holds its breakpoints rounded to float32, so the two precisions agree to that spacing
     same_knots = all(np.allclose(a[f"knots_{name}"], bp, rtol=0.0, atol=np.finfo(np.float32).eps)
-                     if a[f"knots_{name}"].shape == bp.shape else False for name, bp in zip(_AXES, _breakpoints(seq)))
+                     if a[f"knots_{name}"].shape == bp.shape else False
+                     for name, bp in zip(_AXES, map(breakpoints, seq.basis_0.bases[0].bases)))
     counts, stored_counts = _theta_counts(seq), a.get("theta_counts")
     same_counts = stored_counts is None or np.array_equal(stored_counts, counts)
     graded = seq.theta_counts is not None
