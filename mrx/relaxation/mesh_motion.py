@@ -61,7 +61,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mrx.diagnostics.poincare import logical_field, to_polar
+from mrx.diagnostics.poincare import chart_velocity, logical_field, to_polar
 from mrx.differential_forms import det33, inv33
 from mrx.equilibria import FrameMap, axis_basis, axis_quadrature, curve_tables, polar_projection, project_curve
 from mrx.geometry import SequenceGeometry, map_jacobian_at
@@ -156,9 +156,7 @@ def _axis_residual(field, coef, x, free, test, z, w, V, dV):
     def density(zq, yq, dyq):
         r, theta = to_polar(yq)
         b = field(jnp.array([r, theta, zq % 1.0]), coef)
-        cs, sn = jnp.cos(2.0 * jnp.pi * theta), jnp.sin(2.0 * jnp.pi * theta)
-        uv = jnp.array([cs * b[0] - 2.0 * jnp.pi * r * sn * b[1], sn * b[0] + 2.0 * jnp.pi * r * cs * b[1]])
-        return (b[2] * dyq - uv) / (2.0 * jnp.pi * r)
+        return (b[2] * dyq - chart_velocity(r, theta, b[0], b[1])) / (2.0 * jnp.pi * r)
     return test.T @ ((V * w[:, None]).T @ jax.vmap(density)(z, y, dy)).T.reshape(-1)
 
 

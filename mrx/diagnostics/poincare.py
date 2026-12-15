@@ -146,6 +146,13 @@ def to_polar(uv):
     return jnp.sqrt(uv[..., 0] ** 2 + uv[..., 1] ** 2), jnp.arctan2(uv[..., 1], uv[..., 0]) / TWO_PI % 1.0
 
 
+def chart_velocity(r, theta, dr, dtheta):
+    """The velocity ``(u', v')`` in the chart of :func:`to_uv` of a point at ``(r, theta)`` that moves with the
+    logical velocity ``(r', theta') = (dr, dtheta)``."""
+    c, s = jnp.cos(TWO_PI * theta), jnp.sin(TWO_PI * theta)
+    return jnp.array([c * dr - TWO_PI * r * s * dtheta, s * dr + TWO_PI * r * c * dtheta])
+
+
 def cross_section_rhs(field):
     """The field-line equation ``(zeta, y, coef) -> dy/dzeta`` in the ``(u, v)`` chart of a field ``(field, coef)``
     of :func:`logical_field`. A line stops moving once it reaches :data:`R_MAX`, which means it has left the domain
@@ -153,11 +160,7 @@ def cross_section_rhs(field):
     def rhs(zeta, y, coef):
         r, theta = to_polar(y)
         b = field(jnp.array([r, theta, zeta % 1.0]), coef)
-        dr, dtheta = b[0] / b[2], b[1] / b[2]
-        c, s = jnp.cos(TWO_PI * theta), jnp.sin(TWO_PI * theta)
-        du = c * dr - TWO_PI * r * s * dtheta
-        dv = s * dr + TWO_PI * r * c * dtheta
-        return jnp.where(r < R_MAX, jnp.array([du, dv]), jnp.zeros(2))
+        return jnp.where(r < R_MAX, chart_velocity(r, theta, b[0] / b[2], b[1] / b[2]), jnp.zeros(2))
     return rhs
 
 
