@@ -82,8 +82,6 @@ def set_nullspace(operators, k, dirichlet, values):
 def _atom(operators, kind: str, k: int, dirichlet: bool):
     """The preconditioner of ``(k, dirichlet)`` in the bundle ``operators``, ``kind`` being ``'mass'`` or
     ``'laplacian'``."""
-    if operators is None:
-        raise ValueError("no operator bundle: call seq.build_preconditioners() after set_geometry_from_map")
     try:
         return getattr(operators, f"{kind}_lumping")[(int(k), bool(dirichlet))]
     except KeyError:
@@ -97,7 +95,7 @@ def _seq_atom(seq, kind: str, k: int):
     holds its fields on its parity views, so only those are solved on."""
     if seq.half_period and seq.parity is None:
         raise ValueError("a half-period sequence is solved on its parity views, seq.odd and seq.even")
-    return _atom(seq.operators, kind, k, seq.dirichlet)
+    return _atom(seq._require_operators(), kind, k, seq.dirichlet)
 
 
 def _harmonic(seq, k):
