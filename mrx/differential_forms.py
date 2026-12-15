@@ -91,14 +91,13 @@ class DifferentialForm:
 class DiscreteFunction:
     """A discrete form that can be evaluated at logical points.
 
-    ``dof`` are the degrees of freedom on the form basis (a :class:`DifferentialForm`,
-    the second argument). If they come from a de Rham
-    sequence, pass its extraction ``E`` (for example ``seq.E(k)``), which maps them to the
-    spline coefficients. With ``E=None`` the ``dof`` are the spline coefficients themselves."""
+    ``dof`` are the degrees of freedom of a de Rham sequence on the form basis ``Lambda`` (a
+    :class:`DifferentialForm`), and ``E`` is the sequence's extraction (for example ``seq.E(k)``), which maps them
+    to the spline coefficients."""
 
-    def __init__(self, dof, Lambda, E=None):
+    def __init__(self, dof, Lambda, E):
         self.Lambda = Lambda
-        self.raw = Lambda.raw_blocks(dof if E is None else E.T @ dof)
+        self.raw = Lambda.raw_blocks(E.T @ dof)
 
     def __call__(self, x):
         return self.Lambda.contract(self.raw, x)

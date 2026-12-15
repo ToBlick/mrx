@@ -239,7 +239,7 @@ def _axis_projections(form, xi, theta, counts):
     built = {}
     for dirichlet in (False, True):
         groups = list(axis)
-        for c, a, _, derivative, first, nz in ring_layout(form, dirichlet, counts):
+        for c, a, _, derivative, first, nz in ring_layout(form, dirichlet, counts, 1):
             if a != 1 or 0 not in form.derivative_axes(c):
                 continue
             # the part of ring 0 the axis functions carry: none with derivative splines in theta

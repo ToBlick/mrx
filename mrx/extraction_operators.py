@@ -263,7 +263,7 @@ def graded_theta_counts(T_r, p, nt, order=None):
     return tuple(int(m) for m in counts)
 
 
-def dirichlet_dofs(form, counts, e_free, e_dirichlet, order=1):
+def dirichlet_dofs(form, counts, e_free, e_dirichlet, order):
     """For each DoF of the Dirichlet space, the index of the DoF of the free space with the same basis
     function, as an integer NumPy array. The Dirichlet space is the free one without the wall
     functions, and both list the axis functions first in the same order. ``counts`` are the theta
@@ -397,7 +397,7 @@ def _core_vectors(T_r, p, order, m):
     return out
 
 
-def ring_layout(form, dirichlet, counts=None, order=1):
+def ring_layout(form, dirichlet, counts, order):
     """The rows of :func:`build_extraction` away from the axis, as one record ``(c, a, m, derivative, first, n_z)``
     per component ``c`` and raw radial index ``a``. Ring ``a`` of the component carries a uniform periodic theta
     space with ``m`` cells, of derivative splines if ``derivative``, and its basis function with theta index ``g``
@@ -420,7 +420,7 @@ def ring_layout(form, dirichlet, counts=None, order=1):
     return records
 
 
-def gram_blocks(form, dirichlet, counts, order=1):
+def gram_blocks(form, dirichlet, counts, order):
     """The blocks of ``(E E^T)^-1`` away from the axis rows of a graded space, as ``(rows, inverse)``: ``rows``
     (shape ``(n, m)``) holds the rows of one ring and zeta layer, ``inverse`` is ``(R^T R)^-1`` of its knot
     insertion ``R``. Rings with the full theta count are left out (``R = I``). In float32 ``inverse`` is a
@@ -491,7 +491,7 @@ def _surgery_rows(form, xi, col, append):
     return row0
 
 
-def build_extraction(form, dirichlet, counts=None, order=1):
+def build_extraction(form, dirichlet, counts, order):
     """The extraction ``E`` of the k-form space ``form`` and the indices of its polar core rows.
 
     The first rows of ``E`` are the axis functions of axis order ``order`` (:func:`axis_blocks`): the polynomial
