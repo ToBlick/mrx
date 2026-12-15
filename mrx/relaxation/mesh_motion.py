@@ -97,15 +97,9 @@ def _planes(seq):
     return np.asarray(seq.basis_0.Lambda[2].greville_points(), dtype=np.float64)
 
 
-def first_cell(seq, Phi, zetas):
-    """The mean distance in the planes ``zetas`` from the axis to the first radial breakpoint, the size of the
-    innermost radial cell."""
-    r1 = _first_knot(seq)
-    th = np.arange(16) / 16
-    x = jnp.asarray(np.stack(np.broadcast_arrays(r1, th[None, :], zetas[:, None]), -1).reshape(-1, 3))
-    ax = jnp.asarray(np.stack(np.broadcast_arrays(0.0, 0.0, zetas[:, None]), -1).reshape(-1, 3))
-    S = jax.vmap(Phi.section)
-    return float(jnp.mean(jnp.linalg.norm(S(x).reshape(len(zetas), 16, 2) - S(ax).reshape(len(zetas), 1, 2), axis=-1)))
+def _pole(zetas):
+    """The logical points ``(len(zetas), 3)`` of the pole ``r = 0`` on the planes ``zetas``."""
+    return jnp.asarray(np.stack(np.broadcast_arrays(0.0, 0.0, zetas), -1), dtype=float)
 
 
 def _first_knot(seq):
@@ -259,8 +253,7 @@ def axis_coefficients(seq, c):
     bz = seq.basis_0.Lambda[2]
     z, w = axis_quadrature(bz, seq.p + axis_basis(bz).p + 2)
     S = jax.vmap(seq.map.section)
-    pole = jnp.asarray(np.stack(np.broadcast_arrays(0.0, 0.0, z[:, None]), -1).reshape(-1, 3))
-    d = np.asarray(S(jnp.asarray(axis_points(seq, c, z))) - S(pole), dtype=np.float64)
+    d = np.asarray(S(jnp.asarray(axis_points(seq, c, z))) - S(_pole(z)), dtype=np.float64)
     return project_curve(bz, z, w, d).T
 
 
@@ -327,20 +320,16 @@ def install_map(seq, Phi, keep_preconditioners=False):
     compute_nullspaces(seq, verbose=False)
 
 
-def axis_sections(seq, c):
-    """``(y, h_1)``: the in-plane coordinates ``y`` ``(n_zeta, 2)`` of the axis curve ``c`` of :func:`magnetic_axis`
-    on the planes of :func:`_planes`, and the size ``h_1`` of the first radial cell (:func:`first_cell`)."""
-    Phi, zetas = seq.map, _planes(seq)
-    return np.asarray(jax.vmap(Phi.section)(jnp.asarray(axis_points(seq, c, zetas)))), first_cell(seq, Phi, zetas)
-
-
 def axis_offset(seq, c):
     """``(d, h_1)``: the in-plane displacement ``d`` ``(n_zeta, 2)`` from the pole to the axis curve ``c`` of
-    :func:`magnetic_axis` on the planes of :func:`_planes`, and the size ``h_1`` of the first radial cell."""
-    y, h1 = axis_sections(seq, c)
-    zetas = _planes(seq)
-    ax = jnp.asarray(np.stack(np.broadcast_arrays(0.0, 0.0, zetas[:, None]), -1).reshape(-1, 3))
-    return y - np.asarray(jax.vmap(seq.map.section)(ax)), h1
+    :func:`magnetic_axis` on the planes of :func:`_planes`, and the size ``h_1`` of the first radial cell, the mean
+    distance in those planes from the pole to the first radial breakpoint."""
+    zetas, S = _planes(seq), jax.vmap(seq.map.section)
+    pole = S(_pole(zetas))
+    th = np.arange(16) / 16
+    ring = jnp.asarray(np.stack(np.broadcast_arrays(_first_knot(seq), th[None, :], zetas[:, None]), -1).reshape(-1, 3))
+    h1 = float(jnp.mean(jnp.linalg.norm(S(ring).reshape(len(zetas), 16, 2) - pole[:, None], axis=-1)))
+    return np.asarray(S(jnp.asarray(axis_points(seq, c, zetas)))) - np.asarray(pole), h1
 
 
 def _displacement(seq, dz, d, h1, reference=None):
@@ -530,8 +519,7 @@ def axis_frame(seq, position):
     # the projected functions are smooth on every cell: twice the degree's Gauss points and a margin
     z, w = axis_quadrature(basis, 2 * basis.p + 4)
     omega = 2.0 * np.pi / seq.nfp
-    p = np.asarray(jax.vmap(position)(jnp.asarray(np.stack(np.broadcast_arrays(0.0, 0.0, z), 1), dtype=float)),
-                   dtype=np.float64)
+    p = np.asarray(jax.vmap(position)(_pole(z)), dtype=np.float64)
     c, s = np.cos(-omega * z), np.sin(-omega * z)
     turned = np.stack([c * p[:, 0] - s * p[:, 1], s * p[:, 0] + c * p[:, 1], p[:, 2]], 1)
     a = project_curve(basis, z, w, turned)                                       # (3, n)
