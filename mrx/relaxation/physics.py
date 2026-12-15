@@ -97,22 +97,16 @@ def current(B: jnp.ndarray, seq: DeRhamSequence, guess: jnp.ndarray | None = Non
 
 
 @eqx.filter_jit
-def compute_force(B: jnp.ndarray, seq: DeRhamSequence, p_guess: jnp.ndarray | None = None,
-                  JxB_guess: jnp.ndarray | None = None, J_guess: jnp.ndarray | None = None,
-                  F_guess: jnp.ndarray | None = None) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+def compute_force(B: jnp.ndarray, seq: DeRhamSequence) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Return ``(F, p, J, JxB)``. ``JxB`` is the Lorentz force ``J x H`` (:func:`induction_field`), ``F`` is ``JxB``
     with its gradient part ``grad p`` removed (the divergence-free force), ``p`` is that pressure (a 3-form) and
-    ``J = curl B`` the current (a 1-form, computed weakly).
-
-    The optional guesses are the results of a previous call and only speed up the linear solves.
-    """
+    ``J = curl B`` the current (a 1-form, computed weakly)."""
     odd, even = seq.odd, seq.even
-    J = current(B, seq, J_guess)
+    J = current(B, seq)
     JxB_dual = even.cross_product_load_values(odd.evaluate_at_quadrature(J, 1), induction_field(B, seq), 2, 1, 1)
     # kept as the solve accumulated it, because F = JxB - grad p is a small difference of large fields
-    JxB = even.M[2].solve(JxB_dual, guess=JxB_guess, accurate=True)
-    sigma_guess = None if F_guess is None else JxB_guess - F_guess
-    F, p = even.leray(JxB, k=2, p_guess=p_guess, sigma_guess=sigma_guess)
+    JxB = even.M[2].solve(JxB_dual, accurate=True)
+    F, p = even.leray(JxB, k=2)
     return F, p, J, to_working(JxB)
 
 

@@ -274,7 +274,7 @@ def _mass_solve(seq, rhs, k: int, guess=None, tol=None, return_info: bool = Fals
     return (x, info) if return_info else x
 
 
-def _pair_loop(seq, k, eps, split, b, guess, vs, guess_lower=None):
+def _pair_loop(seq, k, eps, split, b, guess, vs):
     """Solve ``(eps M_k + L_k) x = b`` by repeated corrections until the true residual is small.
 
     The unknowns are ``x`` and ``w = M_{k-1}^{-1} G^T M_k x`` (``G = G_{k-1}``), and the residual is
@@ -287,7 +287,7 @@ def _pair_loop(seq, k, eps, split, b, guess, vs, guess_lower=None):
 
     ``split(r, rtol)`` must return ``(dx, dw, info)``, a solution of ``(eps M_k + L_k) dx = r`` to the relative
     residual ``rtol`` and its ``dw``. The kernel ``vs`` is removed from ``b`` and from the upper residual.
-    ``guess`` and ``guess_lower`` start ``x`` and ``w``. Returns ``(x, w, info)``.
+    ``guess`` starts ``x``, and ``w`` starts at zero. Returns ``(x, w, info)``.
     """
     n_k, n_l = seq.n(k), seq.n(k - 1)
     nu, P_lower = dual_norm(seq, k), _seq_atom(seq, "mass", k - 1).apply
@@ -318,8 +318,7 @@ def _pair_loop(seq, k, eps, split, b, guess, vs, guess_lower=None):
         return ds.concatenate([dx, dg + y]), info
 
     x0 = jnp.zeros(n_k) if guess is None else guess
-    w0 = jnp.zeros(n_l) if guess_lower is None else guess_lower
-    p0 = jnp.concatenate([x0, w0])
+    p0 = jnp.concatenate([x0, jnp.zeros(n_l)])
     b_packed = ds.concatenate([b, jnp.zeros(n_l)])
     p, info = refine(None, solve, b_packed, x0=p0, tol=seq.tol, norm=norm,
                      residual=residual, project=project)
@@ -420,7 +419,7 @@ def _lower_solve(seq, k: int, solve, apply, c, rtol, target, consistent=None):
 
 
 @eqx.filter_jit
-def _hodge_split(seq, b, k, guess, delta=None, guess_lower=None):
+def _hodge_split(seq, b, k, guess, delta=None):
     """``(x, w, info)`` with ``(delta M_k + L_k) x = b`` by three symmetric solves, k = 1, 2, 3, and
     ``w = M_{k-1}^{-1} G^T M_k x`` (``G = G_{k-1}``). For k = 3 ``w`` is the ``sigma`` of the mixed form
     ``G_2 sigma = M_3^{-1} b``, the part of a 2-form that the Leray projection removes.
@@ -493,9 +492,9 @@ def _hodge_split(seq, b, k, guess, delta=None, guess_lower=None):
         return lift(x_perp) + _grad(seq, a, k - 1), w, _merge_info(_merge_info(info, info_x), info_a)
 
     if delta is None:
-        return _pair_loop(seq, k, 0.0, split, b, guess, _harmonic(seq, k), guess_lower)
+        return _pair_loop(seq, k, 0.0, split, b, guess, _harmonic(seq, k))
     # the shifted operator is positive definite, so there is no kernel to remove
-    return _pair_loop(seq, k, delta, split, b, guess, jnp.zeros((0, seq.n(k))), guess_lower)
+    return _pair_loop(seq, k, delta, split, b, guess, jnp.zeros((0, seq.n(k))))
 
 
 @eqx.filter_jit

@@ -514,22 +514,20 @@ class DeRhamSequence():
         """The L2 norm ``sqrt(v^T M_k v)`` of the k-form ``v``."""
         return jnp.sqrt(self.l2_norm_sq(v, k))
 
-    def leray(self, v, k=2, p_guess=None, sigma_guess=None):
+    def leray(self, v, k=2):
         """``(v_out, p)``: the weakly divergence-free part ``v_out = v - grad p`` of a 1- or 2-form.
 
         For ``k = 2``, ``p`` is a 3-form from the k = 3 Hodge split, whose second unknown is
         ``sigma = v - v_out``. On the Dirichlet sequence ``v . n = 0`` and ``p`` is the pressure of the
-        force. ``p_guess`` and ``sigma_guess`` (the previous ``v - v_out``) warm-start the solve. For ``k = 1``, ``p`` is a 0-form from the k = 0
+        force. For ``k = 1``, ``p`` is a 0-form from the k = 0
         Laplacian. On ``seq.free`` it satisfies ``dp/dn = v . n`` up to a constant, on the Dirichlet
         sequence ``p = 0`` on the wall (the weak pressure).
         """
-        # The solves return q = -p (sigma = -grad q). p and p_guess carry the physical sign.
+        # The solves return q = -p (sigma = -grad q)
         if k == 2:
-            p_guess = jnp.zeros(self.n(3)) if p_guess is None else p_guess
-            q, sigma, _ = op._hodge_split(self, self.D[2] @ v, 3, -p_guess, guess_lower=sigma_guess)
+            q, sigma, _ = op._hodge_split(self, self.D[2] @ v, 3, None)
             return to_working(v - sigma), to_working(-q)
-        p_guess = jnp.zeros(self.n(0)) if p_guess is None else p_guess
-        q = self.L[0].solve(-(self.D[0].T @ v), guess=-p_guess)
+        q = self.L[0].solve(-(self.D[0].T @ v))
         return v + self.G[0] @ q, -q
 
     # --- evaluation and products of fields ------------------------------------------
