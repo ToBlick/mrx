@@ -83,12 +83,12 @@ AXIS_NEWTON_STEPS, AXIS_NEWTON_TOL = 20, 1e-10
 #: (HSX (32,64,36)), three moves each (2026-11-19).
 HARMONIC_DISTANCE_TOL = 1e-5
 
-def extended(Phi, x):
-    """The map ``Phi`` at a logical point whose ``zeta`` may leave ``[0, 1)``: one field period on is the point turned
-    by ``2 pi / nfp`` about the ``z`` axis."""
+def extended(position, nfp, x):
+    """The map ``position`` of one of ``nfp`` field periods at a logical point whose ``zeta`` may leave ``[0, 1)``:
+    one field period on is the point turned by ``2 pi / nfp`` about the ``z`` axis."""
     k = jnp.floor(x[2])
-    c, s = jnp.cos(2.0 * jnp.pi * k / Phi.nfp), jnp.sin(2.0 * jnp.pi * k / Phi.nfp)
-    P = Phi(x.at[2].add(-k))
+    c, s = jnp.cos(2.0 * jnp.pi * k / nfp), jnp.sin(2.0 * jnp.pi * k / nfp)
+    P = position(x.at[2].add(-k))
     return jnp.array([c * P[0] - s * P[1], s * P[0] + c * P[1], P[2]])
 
 
@@ -439,7 +439,7 @@ def _resection(seq, q, dq):
     frame = jnp.stack([e1, e2, jnp.cross(e1, e2)], 1)
 
     def coordinates(y):
-        return jnp.einsum("qij,qj->iq", frame, jax.vmap(lambda p: extended(Phi, p))(y) - o)
+        return jnp.einsum("qij,qj->iq", frame, jax.vmap(lambda p: extended(Phi, Phi.nfp, p))(y) - o)
     return coordinates(x.at[:, 2].add(-q / (1.0 + dq))) - coordinates(x)
 
 
@@ -549,12 +549,9 @@ def _cut(position, plane_map, x):
     """``(X1, X2, f, miss)`` at the logical points ``x``: the point of ``position`` on the line ``(r, theta)`` of ``x``
     in the plane of the frame of ``plane_map`` at ``zeta`` of ``x``, its coordinates along ``N`` and ``B`` there,
     the shift ``f = zeta_c - zeta`` of the line's logical ``zeta_c`` at that point, and its distance from the plane.
-    ``zeta_c`` may leave ``[0, 1)``: one field period on is the point turned by ``2 pi / nfp`` about the ``z`` axis."""
+    ``zeta_c`` may leave ``[0, 1)`` (:func:`extended`)."""
     def at(y):
-        k = jnp.floor(y[2])
-        P = position(y.at[2].add(-k))
-        a = 2.0 * jnp.pi * k / plane_map.nfp
-        return jnp.array([jnp.cos(a) * P[0] - jnp.sin(a) * P[1], jnp.sin(a) * P[0] + jnp.cos(a) * P[1], P[2]])
+        return extended(position, plane_map.nfp, y)
 
     def one(xq):
         o, e1, e2 = plane_map.plane(xq[2])
