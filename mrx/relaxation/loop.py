@@ -763,8 +763,8 @@ def print_summary(res: RelaxResult, ts: TimeStepper) -> None:
     print(f"    residual {resid[0]:.4e} -> {resid[-1]:.4e}  (mean over the last chunk of "
           f"{res.chunk} steps {resid[-res.chunk:].mean():.4e}, min {resid.min():.4e})")
     print(f"    best state: step {int(res.state.best.step)}, residual {float(res.state.best.resid):.4e}")
-    print(f"    |{name} - dE_ls| / E0 (the line search's model error and the substeps' error): median {np.median(ident):.3e}"
-          f"  max {ident.max():.3e}")
+    print(f"    |{name} - dE_ls| / E0 (the line search's model error and the substeps' error): "
+          f"median {np.median(ident):.3e}  max {ident.max():.3e}")
     print(f"    {'W' if name == 'dW' else 'energy'} increases on {int((dE > 0).sum())}/{n} steps,  "
           f"||div B|| max {max(tr['div']):.3e},  "
           f"||J||/||B|| {q['JoverB'][0]:.4e} -> {q['JoverB'][-1]:.4e}")

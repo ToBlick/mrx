@@ -534,8 +534,8 @@ class Indata:
         shape = self.pcurr(self._x(s))
         edge = float(self.pcurr(self._x(1.0)))
         if edge == 0.0:
-            raise ValueError(f"{self.path}: the current profile {self.pcurr.kind} AC = {self.pcurr.c} has no net current, "
-                             f"so CURTOR cannot scale it")
+            raise ValueError(f"{self.path}: the current profile {self.pcurr.kind} AC = {self.pcurr.c} has no net "
+                             f"current, so CURTOR cannot scale it")
         return MU0 * self.curtor * shape / edge
 
     def iota(self, s):

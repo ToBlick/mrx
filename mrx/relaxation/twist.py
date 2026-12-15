@@ -418,8 +418,8 @@ def _outer_step(ts, B, slips, q):
     shells0 = None if ts.shells is None else eqx.tree_at(lambda x: x.g_p, ts.shells, jnp.zeros_like(ts.shells.g_p))
     TtMB = slips.maps()[1](seq.odd.M[2] @ B)
     sl = eqx.tree_at(lambda x: x.g, slips, TtMB - jnp.sum(seq.quad.w_z) * q.astype(slips.g.dtype))
-    _, rows, info = target_step(seq, B, jnp.zeros(seq.even.n(2), B.dtype), ts.harmonic_flows, shells0, sl, ts.newton_penalty,
-                                ts.newton_tol, ts.newton_maxiter, ts.newton_mass_solve_tol)
+    _, rows, info = target_step(seq, B, jnp.zeros(seq.even.n(2), B.dtype), ts.harmonic_flows, shells0, sl,
+                                ts.newton_penalty, ts.newton_tol, ts.newton_maxiter, ts.newton_mass_solve_tol)
     m, shares = merit(rows, 0.5 * seq.odd.l2_norm_sq(B, 2))
     return m, shares, info
 

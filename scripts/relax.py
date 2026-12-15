@@ -3,8 +3,9 @@
 The script builds the de Rham sequence of ``--geometry.path`` and the initial field on it, or reads the field of
 an earlier run with ``--output.restart``. It can open island chains at the transform the field has (``--seed``, see
 :func:`mrx.relaxation.seeding.energy_seed`). The descent runs in compiled chunks of steps until the merit of the
-field (:mod:`mrx.relaxation.merit`) is below ``--tol`` at a chunk boundary or the step budget is spent. The fixed point satisfies ``J x B = grad p``, where ``p`` is the
-pressure that keeps the flow divergence-free, so the result is a finite-beta equilibrium.
+field (:mod:`mrx.relaxation.merit`) is below ``--tol`` at a chunk boundary or the step budget is spent. The fixed
+point satisfies ``J x B = grad p``, where ``p`` is the pressure that keeps the flow divergence-free, so the result is
+a finite-beta equilibrium.
 
 With ``--drive.resistivity C`` every step is followed by a resistive step of size ``C h_r^2`` (``h_r`` the radial
 cell size) that pulls the current towards that of the ``--drive.reference`` field. The reference is first smoothed

@@ -198,7 +198,8 @@ def _tsit5_step(rhs, t, y, h, args):
 def _trace_saved(field, coef, uv0, n_periods, steps_per_period):
     """The ``(u, v)`` position after every step of the field lines from the starts ``uv0`` at ``zeta = 0``, traced
     towards increasing ``zeta`` over ``n_periods`` field periods with ``steps_per_period`` fixed steps per period,
-    shape ``(n_lines, n_periods * steps_per_period + 1, 2)``. ``coef`` are the field's arrays (:func:`logical_field`)."""
+    shape ``(n_lines, n_periods * steps_per_period + 1, 2)``. ``coef`` are the field's arrays
+    (:func:`logical_field`)."""
     rhs = cross_section_rhs(field)
     h = 1 / steps_per_period
 

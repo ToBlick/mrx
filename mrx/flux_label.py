@@ -112,8 +112,8 @@ def flux_label_preconditioner(seq, B_jk, anisotropy=ANISOTROPY):
 
     with ``<.>`` the average over the angles of the layer. Averaging the quadratic forms keeps a mode whose
     parallel derivative varies over the surface from being taken for resonant. ``k_r`` is
-    :data:`RADIAL_WAVENUMBER`. The radial-angular cross terms are dropped. ``W`` scales by ``lambda^-1/2`` (two FFTs), so the product is
-    symmetric positive definite and needs no inner solve.
+    :data:`RADIAL_WAVENUMBER`. The radial-angular cross terms are dropped. ``W`` scales by ``lambda^-1/2`` (two
+    FFTs), so the product is symmetric positive definite and needs no inner solve.
 
     Measured on the li383 VMEC field (float64, tol 1e-8, 2026-09-26): 70-90 iterations at (8,12,12) p=2 for every
     anisotropy from 1e-2 to 1e-6, where ``P_L`` alone needs 80 to 1000. At (16,32,32) p=3 it needs 206 / 313 / 894

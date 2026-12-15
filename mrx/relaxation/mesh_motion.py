@@ -482,18 +482,19 @@ def harmonic_build(seq):
     the end, the moves' backtracking factors and the wall time.
 
     Each round solves for the misfit ``q`` (one ``L_0`` solve), stops once the distance is below
-    :data:`HARMONIC_DISTANCE_TOL` or has not fallen by half, and otherwise installs :func:`harmonic_displacement`. Without a
-    field a move is a change of the map and nothing is carried. The solves need the 0-form preconditioners only, which
-    the caller builds before (:func:`mrx.geometry.build_sequence` builds them on the first map, the moves keep them,
-    and all of them are built once on the final map). The phi map's preconditioners kept on the harmonic map for the
-    relaxation slowed every step by 7-14 % (li383, W7-X, HSX boundary meshes, 2026-11-19)."""
+    :data:`HARMONIC_DISTANCE_TOL` or has not fallen by half, and otherwise installs :func:`harmonic_displacement`.
+    Without a field a move is a change of the map and nothing is carried. The solves need the 0-form preconditioners
+    only, which the caller builds before (:func:`mrx.geometry.build_sequence` builds them on the first map, the moves
+    keep them, and all of them are built once on the final map). The phi map's preconditioners kept on the harmonic
+    map for the relaxation slowed every step by 7-14 % (li383, W7-X, HSX boundary meshes, 2026-11-19)."""
     from mrx.nullspace import harmonic_angle, zeta_harmonic_distance
     t0 = time.perf_counter()
     rec = dict(drift=[], lam=[])
     while True:
         q = to_working(harmonic_angle(_angle_space(seq)))
         rec["drift"].append(zeta_harmonic_distance(seq, q)[0])
-        if rec["drift"][-1] < HARMONIC_DISTANCE_TOL or (len(rec["drift"]) > 1 and rec["drift"][-1] > 0.5 * rec["drift"][-2]):
+        drift = rec["drift"]
+        if drift[-1] < HARMONIC_DISTANCE_TOL or (len(drift) > 1 and drift[-1] > 0.5 * drift[-2]):
             break
         Phi, r = harmonic_displacement(seq, q)
         seq.set_geometry(frame_geometry(seq, Phi), keep_preconditioners=True)
