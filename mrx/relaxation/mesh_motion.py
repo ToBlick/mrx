@@ -155,7 +155,7 @@ def _axis_residual(field, coef, x, free, test, z, w, V, dV):
 
     def density(zq, yq, dyq):
         r, theta = to_polar(yq)
-        b = field.at(jnp.array([r, theta, zq % 1.0]), coef)
+        b = field(jnp.array([r, theta, zq % 1.0]), coef)
         cs, sn = jnp.cos(2.0 * jnp.pi * theta), jnp.sin(2.0 * jnp.pi * theta)
         uv = jnp.array([cs * b[0] - 2.0 * jnp.pi * r * sn * b[1], sn * b[0] + 2.0 * jnp.pi * r * cs * b[1]])
         return (b[2] * dyq - uv) / (2.0 * jnp.pi * r)
@@ -200,8 +200,7 @@ def magnetic_axis(seq, B):
     t0 = time.perf_counter()
     basis = axis_basis(seq.basis_0.Lambda[2])
     n = basis.n
-    field = logical_field(seq, B)
-    coef = field.coefficients(B)
+    field, coef = logical_field(seq, B)
     z, w = axis_quadrature(basis, seq.p + basis.p + 2)
     V, dV = curve_tables(basis, z)
     free, test = _axis_parity(seq, n)

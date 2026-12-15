@@ -23,13 +23,14 @@ choice left.
 from __future__ import annotations
 
 import warnings
+from functools import partial
 from math import gcd
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mrx.differential_forms import DiscreteFunction
+from mrx.diagnostics.poincare import field_values, logical_field
 from mrx.equilibria import StateField
 from mrx.flux_label import ANISOTROPY, enclosed_flux, mean_transform
 from mrx.relaxation.shells import label
@@ -52,6 +53,13 @@ def resonances(iota_lo, iota_hi, nfp, m_max):
             if gcd(m, n) == 1 and iota_lo < nfp * n / m < iota_hi:
                 out.append((m, n))
     return out
+
+
+@partial(jax.jit, static_argnames=("deg",))
+def _turns(deg, series, nfp, x):
+    """The state's series ``series`` of degree ``deg`` (the arrays of a block of :class:`mrx.equilibria.StateField`)
+    at the logical points ``x``, divided by ``2 pi``: the angle ``lambda`` in turns."""
+    return jax.vmap(StateField(dict(series, deg=deg), nfp))(x) / (2.0 * jnp.pi)
 
 
 def parallel_seed(seq, B, m, n, a_q):
@@ -90,8 +98,6 @@ def energy_seed(seq, B, iotas=None, amplitudes=None, scale=1.0, verbose=True, T=
     odd = seq.odd                     # the field's parity view (the sequence itself without stellarator symmetry)
     rb = seq.basis_0.bases[0].bases[0]                         # the radial basis
     h_r = 1.0 / (rb.n - rb.p)
-    lam_h = StateField(seq.equilibrium["LA"], nfp)
-    lam = lambda x: lam_h(x) / (2.0 * jnp.pi)   # noqa: E731  (lambda in turns)
     if T is None:
         s_q, T, info = label(seq, B, ANISOTROPY)
         if verbose:
@@ -153,10 +159,6 @@ def energy_seed(seq, B, iotas=None, amplitudes=None, scale=1.0, verbose=True, T=
     # Fourier coefficient of dr/dzeta = B^r / B^zeta in the straight-field-line angle theta* = theta + lambda.
     # Since det(DPhi) B^zeta = Psi' (1 + d lambda / d theta) cancels the Jacobian of theta -> theta*, the sum over
     # the uniform theta grid needs no weights.
-    @jax.jit
-    def two_form(dof, x):
-        return jax.vmap(DiscreteFunction(dof, seq.basis_2, odd.E(2)))(x)
-
     def on_grid(f, *args):
         return jnp.concatenate([f(*args, x[k:k + BATCH]) for k in range(0, len(x), BATCH)])
 
@@ -164,12 +166,13 @@ def energy_seed(seq, B, iotas=None, amplitudes=None, scale=1.0, verbose=True, T=
     R, TH, ZE = jnp.meshgrid(rg, jnp.arange(N_THETA) / N_THETA, jnp.arange(N_ZETA) / N_ZETA, indexing="ij")
     x = jnp.stack([R.ravel(), TH.ravel(), ZE.ravel()], axis=1)
     shape = (N_R, N_THETA, N_ZETA)
-    lam_x = on_grid(jax.jit(jax.vmap(lam))).reshape(shape)
-    Bz = on_grid(two_form, B)[:, 2].reshape(shape).mean(axis=(1, 2))
+    LA = seq.equilibrium["LA"]
+    lam_x = on_grid(_turns, LA["deg"], {k: LA[k] for k in ("cos", "sin", "m", "n", "T")}, nfp).reshape(shape)
+    Bz = on_grid(field_values, *logical_field(seq, B))[:, 2].reshape(shape).mean(axis=(1, 2))
     s = float(jnp.sign(mean_transform(seq, odd.evaluate_at_quadrature(B, 2))))
 
     def normal_field(dBc, m, n, r0):
-        br = on_grid(two_form, dBc)[:, 0].reshape(shape)
+        br = on_grid(field_values, *logical_field(seq, dBc))[:, 0].reshape(shape)
         # twice the complex coefficient of A cos(m theta* - s n zeta) is its peak amplitude A
         cr = 2.0 * (br * jnp.exp(-2j * jnp.pi * (m * (TH + lam_x) - s * n * ZE))).mean(axis=(1, 2))
         c = jnp.interp(r0, rg, cr.real) + 1j * jnp.interp(r0, rg, cr.imag)

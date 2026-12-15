@@ -116,8 +116,7 @@ def test_phi_sections_are_zeta_sections_on_a_cylindrical_map(seq, b0):
     planes, periods = (0.0, 0.25), 6
     S = steps_for(planes)
     offsets = _record_offsets(planes, S)
-    field = logical_field(seq, b0)
-    coef = field.coefficients(jnp.asarray(b0))
+    field, coef = logical_field(seq, jnp.asarray(b0))
     seeds = jnp.array([[0.3, 0.1], [0.6, 0.7], [0.9, 0.3]] * 2)
     direction = jnp.array([1.0] * 3 + [-1.0] * 3)
     rec, _, _, brackets, reached = _reduced_trace(
