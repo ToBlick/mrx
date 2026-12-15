@@ -19,7 +19,7 @@ The work is split into a static part and a geometry part. :func:`mass_plan` and
 :func:`projection_plan` hold the basis tables and are built once with the de Rham sequence.
 :func:`attach_weights` computes the weights from a geometry and stores them on it, so a new map
 ``Phi`` only recomputes the weights and reuses the compiled code. :func:`sumfact_apply` applies a plan with its
-weights, and :func:`build_mass_diagonal` returns ``diag(M_k)``.
+weights, and :func:`build_mass_diagonal` returns ``diag(M_k)`` by :func:`diagonal_contraction`.
 """
 
 from typing import Optional
@@ -146,22 +146,31 @@ def sumfact_apply(plan, weights, x):
     return jnp.concatenate([y[c, :s[0], :s[1], :s[2]].reshape(-1) for c, s in enumerate(plan.shapes_r)])
 
 
-def build_mass_diagonal(seq, k, c, theta=None):
+def diagonal_contraction(tables, weight):
+    """The diagonal ``d[i, j, l] = sum_q t_r[i, q_r] t_theta[j, q_theta] t_zeta[l, q_zeta] w[q]`` of a sum-factorised
+    form on a tensor-product block of coefficients, from ``tables``, the products of the row and the column tables
+    of each axis, and the weight ``w`` on the quadrature grid, quadrature weights included."""
+    return jnp.einsum('ia,jb,kd,abd->ijk', *tables, weight)
+
+
+def build_mass_diagonal(seq, k, c, theta=None, weight=None):
     """Return the diagonal of component ``c`` of ``M_k`` on the installed geometry, shape ``(n_r, n_theta, n_zeta)``
     of the component's tensor-product coefficients.
 
     With ``theta`` (a knot insertion ``R``, :func:`mrx.extraction_operators.prolongation`) the theta functions are
-    the coarse ones ``R^T B``, the basis of a ring of a graded space, and the theta axis has their count. The
-    diagonal is computed directly, without applying ``M_k``.
+    the coarse ones ``R^T B``, the basis of a ring of a graded space, and the theta axis has their count. With
+    ``weight`` (on the quadrature grid, quadrature weights included) the diagonal is that of the component's mass
+    with this weight in place of the one of ``M_k``. The diagonal is computed directly, without applying ``M_k``.
     """
     from mrx.differential_forms import DERIV_AXES  # noqa: PLC0415
     from mrx.symmetry import mirror_component  # noqa: PLC0415
-    plan, W = seq.mass_plan[k], seq.geometry.mass_weights[k]
+    plan = seq.mass_plan[k]
+    W = seq.geometry.mass_weights[k][..., c, c] if weight is None else weight
     R, T, Z = plan.tables_c
     s = plan.shapes_c[c]
     T_c = T[c][:s[1]] if theta is None else jnp.asarray(theta).T @ T[c][:s[1]]
     # squared basis tables: the row and column bases coincide on the diagonal
-    d = jnp.einsum('ia,jb,kd,abd->ijk', R[c][:s[0]] ** 2, T_c ** 2, Z[c][:s[2]] ** 2, W[..., c, c])
+    d = diagonal_contraction((R[c][:s[0]] ** 2, T_c ** 2, Z[c][:s[2]] ** 2), W)
     # on a half-period sequence d holds twice the half-period integrals. An entry and its mirror
     # image each hold one half of the full integral, so their unsigned mean is the full diagonal.
     return mirror_component(seq, d, DERIV_AXES[k][c])

@@ -43,7 +43,7 @@ import jax.numpy as jnp
 from mrx.differential_forms import DERIV_AXES
 from mrx.extraction_operators import prolongation, ring_layout
 from mrx.incidence import diff_1d
-from mrx.mass import build_mass_diagonal, mass_weight
+from mrx.mass import build_mass_diagonal, diagonal_contraction, mass_weight
 from mrx.precision import LOW_DTYPE, eps, lift, sqrt_eps, to_precond, to_working
 from mrx.pytree import register_arrays
 from mrx.symmetry import mirror_component, mirror_zeta_1d
@@ -251,27 +251,8 @@ def component_diagonal(seq, k, c, theta=None):
     component's metric factor averaged over the support of each basis function ``phi_i``
     (``m_k`` is the metric weight of the ``k``-form mass matrix). With ``theta`` (a knot insertion
     ``R``) the theta functions are the coarse ones of a graded ring."""
-    fields = weight_fields(seq)
-    jac = fields["jac"]
-    w_comp = {0: jnp.ones_like(jac), 1: fields["ginv_aa"][c],
-              2: fields["met_aa"][c] / jac ** 2, 3: 1.0 / jac ** 2}[k]
-    primal, deriv, quad_w = _axis_bases(seq)
-    deriv_axes = DERIV_AXES[k][c]
-    tabs = [deriv[a] if a in deriv_axes else primal[a] for a in range(3)]
-    if theta is not None:
-        tabs[1] = jnp.asarray(theta).T @ tabs[1]
-    tabs = [t ** 2 for t in tabs]
-    wq = seq.quad.w.reshape(seq.quad.shape)
-
-    def contract(field):
-        f = wq * field
-        t1 = jnp.einsum('ax,xyz->ayz', tabs[0], f)
-        t2 = jnp.einsum('by,ayz->abz', tabs[1], t1)
-        return jnp.einsum('cz,abz->abc', tabs[2], t2)
-
-    num = mirror_component(seq, contract(w_comp * jac), deriv_axes)
-    den = mirror_component(seq, contract(jac), deriv_axes)
-    return num / den
+    jac = (seq.quad.w * seq.geometry.jacobian_j).reshape(seq.quad.shape)
+    return build_mass_diagonal(seq, k, c, theta) / build_mass_diagonal(seq, k, c, theta, jac)
 
 
 def stiffness_diagonal(seq, k, c, theta=None):
@@ -303,8 +284,7 @@ def stiffness_diagonal(seq, k, c, theta=None):
     for a, ca, ta in terms:
         for b, cb, tb in terms:
             sign = -1.0 if a != b and k == 1 else 1.0
-            d = d + sign * jnp.einsum('ia,jb,kd,abd->ijk', ta[0] * tb[0], ta[1] * tb[1], ta[2] * tb[2],
-                                      W[..., ca, cb])
+            d = d + sign * diagonal_contraction((ta[0] * tb[0], ta[1] * tb[1], ta[2] * tb[2]), W[..., ca, cb])
     # as in build_mass_diagonal: an entry and its mirror image each hold one half of the full integral
     return mirror_component(seq, d, deriv_axes)
 
