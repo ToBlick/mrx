@@ -573,7 +573,6 @@ def load_current_target(seq, spec, B_file, scale=1.0, T=None, anisotropy=ANISOTR
     ``anisotropy`` to ``label_tol``), or a VMEC input namelist with ``NCURR = 1`` (its ``mu0 I(s)`` along ``phi``,
     :meth:`mrx.equilibria.indata.Indata.current`). The namelist's current is turned along the field with the sign of
     ``PHIEDGE``, then along ``+zeta`` with the sign of the toroidal flux of ``B_file``."""
-    B_jk = seq.odd.evaluate_at_quadrature(B_file, 2)
     if spec == "file":
         if T is None:
             T = label(seq, B_file, anisotropy, tol=label_tol)[1]
@@ -582,5 +581,5 @@ def load_current_target(seq, spec, B_file, scale=1.0, T=None, anisotropy=ANISOTR
     nl = read_indata(spec)
     if nl.ncurr == 0:
         raise ValueError(f"{spec}: NCURR = 0 prescribes iota, a target of the twist (--iota.target), not a current")
-    sign = float(np.sign(nl.phiedge) * np.sign(jnp.sum(seq.quad.w * B_jk[:, 2])))
+    sign = float(np.sign(nl.phiedge) * np.sign(toroidal_flux(seq, B_file)))
     return current_target(lambda s: scale * sign * nl.current(s), cells)
