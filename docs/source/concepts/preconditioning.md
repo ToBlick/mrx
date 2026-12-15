@@ -129,11 +129,12 @@ free spaces (`dp/dn = v . n`).
 
 There is no Krylov solve inside a Krylov solve. Where the weak term
 `M_k G M_{k-1}^{-1} G^T M_k` of `L_k` sits inside an iteration, the mass
-preconditioner replaces `M_{k-1}^{-1}` (`apply_laplacian_approx`). In the
-Newton Hessian a fixed Chebyshev polynomial in the mass atom replaces
-`M_1^{-1}` ([Relaxation](relaxation.md)). Every
-unshifted solve deflates the harmonic forms. Every solve stops on its true
-residual in the mass-atom norm ([Precision](precision.md)).
+preconditioner replaces `M_{k-1}^{-1}` (`apply_laplacian_approx`). The
+Newton Hessian is the exception: each apply holds two k = 1 mass solves to
+`NEWTON_MASS_SOLVE_TOL` (1e-6) ([Relaxation](relaxation.md)). Every
+unshifted solve deflates the harmonic forms. A mass solve stops in the norm
+of its own preconditioner. Every other solve stops on its true residual in
+the mass-atom norm ([Precision](precision.md)).
 
 ## 2. The atoms
 
@@ -224,10 +225,7 @@ It is the preconditioner of the mass solves of `k = 1, 2`. A mass solve stops in
 norm of its own preconditioner, the slab's for `k = 1, 2`. The atom stays the
 norm of the other solves, every `M^{-1}` inside an iteration, and
 `seq.M[k].precondition`.
-The mass polynomial of the Newton system needs an apply that is symmetric to
-round-off, which the float32 slab factors are not: with them the Hessian was
-symmetric only to 2.5e-5 (li383 graded (48,64,24), where its degree fell from 37
-to 9). The scalar masses keep the atom, which is already close to exact there.
+The scalar masses keep the atom, which is already close to exact there.
 
 **The apply.** The three vector components of a 1- or 2-form have slightly
 different grid sizes. The apply pads them to one common size and treats
@@ -250,4 +248,5 @@ A missing atom raises at the solve. Nothing is built on demand. The atom
 payloads are `eqx.Module` pytrees of device arrays applied by one
 module-level jitted function, so a rebuild for a new geometry of the same
 discretisation reuses the compiled program. `test/test_poisson.py` checks
-the Laplacian solves against manufactured solutions on li383, k = 0..3.
+the Laplacian solves against manufactured solutions on the Solov'ev tokamak
+of the test fixtures, k = 0..3.

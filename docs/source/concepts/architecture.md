@@ -44,8 +44,9 @@ complex is exact. `DiscreteFunction(dof, Lambda, E)` evaluates a DoF vector at
 logical points. `Pushforward(f, Phi, k)` gives its physical components.
 
 **Quadrature** (`mrx/quadrature.py`). `QuadratureRule` is the tensor product
-of composite Gauss rules with `q = p + 1` points per knot span. The flat
-points are ordered r-major.
+of composite Gauss rules. By default it takes `p + 1` points per knot span
+in `r` and `p` in `theta` and `zeta`, at least 2. `quad_points` overrides
+it. The flat points are ordered r-major.
 
 ## 2. Operators
 
@@ -135,8 +136,8 @@ change is a pytree.
 **`DeRhamSequence`** (`mrx/derham_sequence.py`),
 `DeRhamSequence(ns, p, *, nfp, symmetry, knots, equilibrium, tol, maxiter)`:
 the four `DifferentialForm`s `basis_0..basis_3` (clamped in `r`, periodic in
-`theta` and `zeta`, degree `p`), the quadrature rule (`p + 1` Gauss points per
-span), the extractions, the incidence stencils, the 1-D basis tables at the
+`theta` and `zeta`, degree `p`), the quadrature rule (`(p + 1, p, p)` Gauss
+points per span), the extractions, the incidence stencils, the 1-D basis tables at the
 quadrature points, the plans of the mass applies and the parity views, all built in the
 constructor. `seq.free` is taken on demand. It is registered as a pytree (`mrx/pytree.py`), so a function
 of it under `eqx.filter_jit` takes its arrays as inputs.
