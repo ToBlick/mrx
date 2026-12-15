@@ -469,7 +469,7 @@ def iota_newton(seq, B, T, s_q, iota, ts, mu_star, shift=None, C=None):
     slips change ``r``, by ``R d`` (:func:`slip_transform`). Before every chunk the field is still on its way to the
     equilibrium of the old target, hence the Newton direction's slips in the step. The step is the joint Newton step
     on the field and the target, ``R C delta = -(r + R d_N)``, ``d_N`` the slips of the Newton direction at
-    ``mu_star`` (:func:`iota_update`): a square system on the profile space, with no least-squares fit and nothing
+    ``mu_star`` (:func:`iota_update`): a square system on the profile space, solved by least squares, with nothing
     carried from one chunk to the next but the target. The Gauss-Newton matrix leaves out the second variation's terms in the current, so near a
     current-carrying equilibrium the step is a quasi-Newton step.
 
