@@ -31,8 +31,8 @@ import numpy as np
 
 from mrx.differential_forms import DiscreteFunction
 from mrx.equilibria import StateField
-from mrx.flux_label import enclosed_flux, flux_label, mean_transform
-from mrx.relaxation.shells import LABEL_TOL
+from mrx.flux_label import ANISOTROPY, enclosed_flux, mean_transform
+from mrx.relaxation.shells import label
 from mrx.relaxation.twist import iota_fit
 from mrx.spline_bases import basis_table
 
@@ -93,10 +93,11 @@ def energy_seed(seq, B, iotas=None, amplitudes=None, scale=1.0, verbose=True, T=
     lam_h = StateField(seq.equilibrium["LA"], nfp)
     lam = lambda x: lam_h(x) / (2.0 * jnp.pi)   # noqa: E731  (lambda in turns)
     if T is None:
-        T, info = flux_label(seq, odd.evaluate_at_quadrature(B, 2), tol=LABEL_TOL)
+        s_q, T, info = label(seq, B, ANISOTROPY)
         if verbose:
             print(f"[seed] flux label CG {int(info)}", flush=True)
-    s_q = enclosed_flux(seq, T, odd.evaluate_at_quadrature(B, 2))
+    else:
+        s_q = enclosed_flux(seq, T, odd.evaluate_at_quadrature(B, 2))
     iota_s = iota_fit(seq, B, s_q)                            # per full turn, a spline in s
     diota_s = iota_s.derivative()
     rr = np.linspace(1e-3, 1.0, 40001)                        # x = sqrt(s)
