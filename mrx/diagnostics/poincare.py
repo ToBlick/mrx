@@ -133,10 +133,10 @@ def to_polar(uv):
 
 
 def cross_section_rhs(field):
-    """The field-line equation ``(zeta, y, coef) -> dy/dzeta`` in the ``(u, v)`` chart, with ``coef`` the field's
-    spline coefficients (``field.coefficients(dof)``, taken once per field). A line stops moving once it reaches
-    :data:`R_MAX`, which means it has left the domain and is reported as lost."""
-    at = getattr(field, "at", field)                # a plain function (x, dof) -> B works too, coef = dof
+    """The field-line equation ``(zeta, y, coef) -> dy/dzeta`` in the ``(u, v)`` chart of a field of
+    :func:`logical_field`, with ``coef`` its spline coefficients (``field.coefficients(dof)``, taken once per field).
+    A line stops moving once it reaches :data:`R_MAX`, which means it has left the domain and is reported as lost."""
+    at = field.at
 
     def rhs(zeta, y, coef):
         r, theta = to_polar(y)
@@ -179,31 +179,15 @@ def _tsit5_step(rhs, t, y, h, args):
     return y + h * sum(b * kj for b, kj in zip(_TSIT5_B, k))
 
 
-@partial(jax.jit, static_argnames=("field", "n_periods", "steps_per_period"))
-def trace(field, dof, seeds, n_periods, steps_per_period, direction=1):
-    """Trace field lines from the logical points ``seeds`` (rows ``(r, theta)`` at ``zeta = 0``) over
-    ``n_periods`` field periods with ``steps_per_period`` fixed steps per period, towards increasing ``zeta``
-    (``direction = 1``) or decreasing (``-1``).
-
-    Returns the ``(u, v)`` position after every step, shape ``(n_seeds, n_periods * steps_per_period + 1, 2)``.
-    Changing ``n_periods`` or ``steps_per_period`` compiles a new tracer."""
-    return _trace_saved(field, _coefficients(field, dof), to_uv(seeds[:, 0], seeds[:, 1]), n_periods,
-                        steps_per_period, direction)
-
-
-def _coefficients(field, dof):
-    """The spline coefficients the tracer evaluates ``field`` with: ``field.coefficients(dof)`` for a field of
-    :func:`logical_field`, ``dof`` itself for a plain function ``(x, dof) -> B``."""
-    return field.coefficients(dof) if hasattr(field, "coefficients") else dof
-
-
-def _trace_saved(field, coef, uv0, n_periods, steps_per_period, direction):
-    """:func:`trace` from the field's spline coefficients ``coef`` and the ``(u, v)`` starts ``uv0``."""
+def _trace_saved(field, coef, uv0, n_periods, steps_per_period):
+    """The ``(u, v)`` position after every step of the field lines from the starts ``uv0`` at ``zeta = 0``, traced
+    towards increasing ``zeta`` over ``n_periods`` field periods with ``steps_per_period`` fixed steps per period,
+    shape ``(n_lines, n_periods * steps_per_period + 1, 2)``. ``coef`` are the field's spline coefficients."""
     rhs = cross_section_rhs(field)
-    h = direction / steps_per_period
+    h = 1 / steps_per_period
 
     def step(y, i):
-        y = _tsit5_step(rhs, direction * i / steps_per_period, y, h, coef)
+        y = _tsit5_step(rhs, i / steps_per_period, y, h, coef)
         return y, y
 
     def one(y0):
@@ -217,7 +201,7 @@ def _trace_saved(field, coef, uv0, n_periods, steps_per_period, direction):
 def _trace_saved_many(field, coefs, uv0, n_periods, steps_per_period):
     """:func:`_trace_saved` forwards for several fields at once: ``coefs`` stacked on a leading axis, ``uv0``
     ``(fields, lines, 2)``."""
-    return jax.vmap(lambda c, u: _trace_saved(field, c, u, n_periods, steps_per_period, 1))(coefs, uv0)
+    return jax.vmap(lambda c, u: _trace_saved(field, c, u, n_periods, steps_per_period))(coefs, uv0)
 
 
 # ---------------------------------------------------------------------------
@@ -513,20 +497,18 @@ def _seeds_many(field, coefs, n_lines, steps_per_period, seed):
     :func:`_reduced_trace` is counted about it."""
     n_fields = jax.tree.leaves(coefs)[0].shape[0]
     S = steps_per_period
-    probe = jnp.array([[R_AXIS, 0.0], [R_EDGE, 0.0]])
-    ys = _trace_saved_many(field, coefs, jnp.broadcast_to(to_uv(probe[:, 0], probe[:, 1]), (n_fields, 2, 2)),
-                           PROBE_PERIODS, S)
+    start = jnp.broadcast_to(to_uv(jnp.full(1, R_AXIS), jnp.zeros(1)), (n_fields, 1, 2))
+    ys = _trace_saved_many(field, coefs, start, PROBE_PERIODS, S)
     centre = jnp.mean(ys[:, 0, ::S], axis=1)                                          # (fields, 2)
-    first = jnp.stack(to_polar(centre + jnp.array([R_AXIS, 0.0])), axis=-1)            # (fields, 2)
-    probe2 = jnp.stack([first, jnp.broadcast_to(jnp.array([R_EDGE, 0.0]), first.shape)], axis=1)
-    ys = _trace_saved_many(field, coefs, to_uv(probe2[..., 0], probe2[..., 1]), PROBE_PERIODS, S)
+    first = jnp.stack(to_polar(centre + jnp.array([R_AXIS, 0.0])), axis=-1)[:, None]   # (fields, 1, 2)
+    ys = _trace_saved_many(field, coefs, to_uv(first[..., 0], first[..., 1]), PROBE_PERIODS, S)
     centre = jnp.mean(ys[:, 0, ::S], axis=1)
     track = jnp.mean(ys[:, 0, :-1].reshape(n_fields, -1, S, 2), axis=1)
     thetas = jax.random.uniform(jax.random.PRNGKey(seed), (n_lines,))
     edge = to_uv(R_EDGE, thetas)
     t = jnp.linspace(T_MIN, 1.0, n_lines)[None, :, None]
     uv = centre[:, None, :] + t * (edge[None] - centre[:, None, :])
-    return jnp.concatenate([probe2[:, :1], jnp.stack(to_polar(uv), axis=-1)], axis=1), track
+    return jnp.concatenate([first, jnp.stack(to_polar(uv), axis=-1)], axis=1), track
 
 
 def _rates_iota(rates, nfp):
