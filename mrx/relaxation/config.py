@@ -11,7 +11,6 @@ is the flat record stored as ``params`` in ``relax.json``. :meth:`RelaxConfig.st
 from __future__ import annotations
 
 import os
-import warnings
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from enum import Enum, StrEnum
 from typing import Annotated, Literal, Optional
@@ -128,11 +127,7 @@ class Seed:
     """The factor applied to the whole seed perturbation."""
 
     def __post_init__(self):
-        if self.amplitudes is not None and self.iotas is None:
-            warnings.warn("--seed.amplitudes without --seed.iotas is ignored: the energy criterion sets them",
-                          stacklevel=2)
-            object.__setattr__(self, "amplitudes", None)
-        if self.amplitudes is not None and len(self.amplitudes) != len(self.iotas):
+        if self.amplitudes is not None and (self.iotas is None or len(self.amplitudes) != len(self.iotas)):
             raise ValueError("--seed.amplitudes needs one value per --seed.iotas")
 
     def __bool__(self):
