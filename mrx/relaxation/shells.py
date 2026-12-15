@@ -50,7 +50,7 @@ import numpy as np
 
 from mrx.flux_label import enclosed_flux, flux_label
 from mrx.operators import _hodge_split
-from mrx.precision import to_working
+from mrx.precision import DTYPE, to_working
 from mrx.relaxation.newton import atom_profiles, parallel_penalty_profile, second_variation
 from mrx.relaxation.physics import pressure_values
 from mrx.spline_bases import SplineBasis, knot_vector
@@ -68,10 +68,16 @@ ERROR_BINS = 48
 LABEL_TOL = 1e-5
 
 
-@eqx.filter_jit
 def label(seq, B, anisotropy, guess=None, tol=LABEL_TOL):
     """``(s_q, T, info)``: the flux label at the quadrature points, its temperature (:func:`mrx.flux_label.flux_label`
-    to the tolerance ``tol``, warm-started from ``guess``) and the signed count of its solve."""
+    to the tolerance ``tol``, warm-started from ``guess``) and the signed count of its solve. Without a guess the
+    solve starts from zero, as the conjugate gradients do without one, so a cold and a warm-started solve run one
+    compiled function."""
+    return _label(seq, B, anisotropy, jnp.zeros(seq.even.n(0), DTYPE) if guess is None else guess, tol)
+
+
+@eqx.filter_jit
+def _label(seq, B, anisotropy, guess, tol):
     B_jk = seq.odd.evaluate_at_quadrature(B, 2)
     T, info = flux_label(seq, B_jk, anisotropy=anisotropy, guess=guess, tol=tol)
     return enclosed_flux(seq, T, B_jk), T, info
