@@ -71,17 +71,16 @@ def potential_two_form(seq):
 
     ``B`` is in the file's units. Its flux through a section ``zeta = const`` is the file's toroidal flux. ``wall`` is the
     relative size of the normal component on the wall that is dropped when ``B`` is restricted to fields
-    with ``B . n = 0``. It serves as a check and should be close to zero, because the tangential part of ``A'``
-    on the wall depends on ``r`` alone."""
+    with ``B . n = 0``: the L2 norm of the wall DoFs' part of the field over that of ``B``. It serves as a check and
+    should be close to zero, because the tangential part of ``A'`` on the wall depends on ``r`` alone."""
     seq = seq.odd
     free = seq.free
     # interpolate A' without a boundary condition: its tangential part on the wall carries the toroidal flux
     A = free.interpolate(_clebsch_potential(seq.equilibrium, seq.nfp, seq.basis_0.bases[0]), 1)
     B_full = free.G[1] @ A
     B = seq.restrict(B_full, 2)
-    n_full, norm = float(free.l2_norm(B_full, 2)), float(seq.l2_norm(B, 2))
-    wall = abs(n_full ** 2 - norm ** 2) ** 0.5 / norm
-    return B, wall
+    dropped = B_full.at[seq._dirichlet_dofs[2]].set(0.0)       # the wall DoFs, which the restriction drops
+    return B, float(free.l2_norm(dropped, 2) / seq.l2_norm(B, 2))
 
 
 def toroidal_flux(seq, B):
