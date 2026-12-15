@@ -221,35 +221,18 @@ def _axis_stiffness(seq, k, c, a, profile):
     return mirror_zeta_1d(seq, kt, False) if a == 2 else kt
 
 
-def component_factors(seq, k, c, window):
-    """The 1-D mass and stiffness matrices per axis for component ``c`` of ``L_k`` on the space of
-    ``seq``, restricted to the radial rows ``window = (lo, n)``.
-
-    The masses carry no metric weight. The stiffness along axis ``a`` is weighted by the axis
-    average of ``g^{aa} J``. Along an axis where the component is a derivative spline, the
-    stiffness is that of the derivative splines themselves, plus the boundary term under natural
-    boundary conditions.
-    """
-    primal, deriv, quad_w = _axis_bases(seq)
+def _radial_stiffness(seq, k, c, window):
+    """The 1-D radial stiffness of component ``c`` of ``L_k`` on the space of ``seq``, restricted to the radial rows
+    ``window = (lo, n)``. It is weighted by the radial average of ``g^{rr} J``. Where the component is a derivative
+    spline in ``r``, it is the stiffness of the derivative splines themselves, plus the boundary term under natural
+    boundary conditions."""
     fields = weight_fields(seq)
-    ginv, jac = fields["ginv_aa"], fields["jac"]
-    deriv_axes = DERIV_AXES[k][c]
     lo, n = window
-
-    def cut(mat, axis):
-        return mat[lo:lo + n, lo:lo + n] if axis == 0 else mat
-
-    masses, stiffs = [], []
-    for a in range(3):
-        m_full = _assemble_weighted_1d_mass(deriv[a] if a in deriv_axes else primal[a], quad_w[a])
-        if a == 2:
-            m_full = mirror_zeta_1d(seq, m_full, a in deriv_axes)
-        masses.append(cut(m_full, a))
-        kt = cut(_axis_stiffness(seq, k, c, a, bundled_axis_profiles(seq, ginv[a] * jac)[a]), a)
-        if a == 0 and a in deriv_axes and not seq.dirichlet:
-            kt = kt + _face_term(seq, k, c, window)
-        stiffs.append(kt)
-    return tuple(masses), tuple(stiffs)
+    profile = bundled_axis_profiles(seq, fields["ginv_aa"][0] * fields["jac"])[0]
+    kr = _axis_stiffness(seq, k, c, 0, profile)[lo:lo + n, lo:lo + n]
+    if 0 in DERIV_AXES[k][c] and not seq.dirichlet:
+        kr = kr + _face_term(seq, k, c, window)
+    return kr
 
 
 def component_diagonal(seq, k, c, theta=None):
@@ -422,7 +405,7 @@ def _strip_rings(seq, k, raw_blocks):
 
 
 def _band_factors(seq, k, c, members, raw_blocks, a0, n_rings):
-    """The band-wise angular factors of component ``c`` of ``L_k`` on a graded space.
+    """The band-wise angular factors of component ``c`` of ``L_k``.
 
     Each theta level of the component (the blocks ``members``) has a band of radial elements: from the first element
     in the support of the level's first ring up to the next level's band. The interior rings of a level lie inside
@@ -430,7 +413,8 @@ def _band_factors(seq, k, c, members, raw_blocks, a0, n_rings):
     instead of the whole radius. The zeta profiles of the bands share one shape, the mean of the profiles divided
     by their means, and keep their means as scales, so that all levels of a component have one zeta eigenbasis.
     The element at the axis is left out of the averages as in :func:`bundled_axis_profiles`. A band without other
-    elements takes the profiles of the next band.
+    elements takes the profiles of the next band. A component with one theta level, as on a uniform space, has one
+    band, the whole radius.
 
     Returns per level the theta stiffness and the zeta scale, the common zeta stiffness, and per level the radial
     mass of the band on the component's rings (window ``(a0, n_rings)``). Their sum is the radial mass.
@@ -825,16 +809,15 @@ class MetricLumpingLaplacian(_Atom):
         from mrx.operators import apply_laplacian_approx   # imports this module
         core, raw_blocks, probe = self._prologue(seq, k)
         n_strip = _strip_rings(seq, k, raw_blocks)
+        mass_1d = _kron_mass_model_1d(seq, k)
         specs, strong, comps = [], [], []
         for c, members in _by_component(raw_blocks):
             a0 = raw_blocks[members[0]][2][0]
             n_rings = sum(raw_blocks[b][2][1] for b in members)
-            masses, stiffs = component_factors(seq, k, c, (a0, n_rings))
-            mr_full, kr_full = masses[0], stiffs[0]
-            if len(members) > 1:
-                kts, czs, kz, mrs = _band_factors(seq, k, c, members, raw_blocks, a0, n_rings)
-            else:
-                kts, czs, kz, mrs = [stiffs[1]], [1.0], stiffs[2], [mr_full]
+            # the unweighted 1-D masses on the component's rings
+            masses = (mass_1d[c][0][a0:a0 + n_rings, a0:a0 + n_rings], mass_1d[c][1], mass_1d[c][2])
+            mr_full, kr_full = masses[0], _radial_stiffness(seq, k, c, (a0, n_rings))
+            kts, czs, kz, mrs = _band_factors(seq, k, c, members, raw_blocks, a0, n_rings)
             # one zeta pair for the component: the strips need a common zeta eigenbasis
             vz, lz = _simultaneous_diagonalize_pair(masses[2], kz)
             # the model: K_r (x) M_t + sum over bands of M_r (x) K_t, plus the zeta eigenvalue times M_r (x) M_t
