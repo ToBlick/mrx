@@ -1,7 +1,7 @@
 """Double-single arithmetic: the error-free transformations are exact under the compiler, and the kernels of
 :mod:`mrx.double_single` reproduce a float64 reference computed on the host.
 
-Run them all on a new device. Everything else in the float32 configuration rests on the first; the others catch a
+Run them all on a new device. Everything else in the float32 configuration rests on the first. The others catch a
 compiler that breaks the transformations only inside a larger fused kernel. XLA:CPU on arm64 dropped the optimization
 barrier of Dekker's ``two_prod`` where an operand was broadcast, recomputed ``fl(a b)`` and contracted it into a fused
 multiply-add, which left the sum-factorised applies with the accuracy of float32 (2026-10-21).

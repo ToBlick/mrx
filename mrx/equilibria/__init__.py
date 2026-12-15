@@ -160,7 +160,7 @@ def _rotate_z(angle, v):
 
 #: The smallest degree of the splines in ``zeta`` of a map's frame and of the magnetic axis, and their cells per cell of
 #: the mesh's ``zeta`` splines (:func:`axis_basis`). Two cells per mesh cell give as many unknowns as the Fourier axis
-#: of as many modes as ``zeta`` cells and relax W7-X and HSX as it does; on one cell per mesh cell W7-X reached the
+#: of as many modes as ``zeta`` cells and relax W7-X and HSX as it does. On one cell per mesh cell W7-X reached the
 #: force bar 1 to 21 steps later with an erratic innermost transform moment.
 AXIS_MIN_DEGREE, AXIS_REFINE = 3, 2
 
