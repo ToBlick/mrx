@@ -125,7 +125,7 @@ def assemble_preconditioners(seq, operators, degrees=(0, 1, 2, 3)):
         mass[(k, view.dirichlet)] = MetricLumpingMass(view, k)
     # the Laplacian preconditioners are built using the mass atoms
     operators = _replace(operators, "mass_lumping", mass)
-    operators = _replace(operators, "mass_model", {(k, view.dirichlet): SlabMass(view, operators, k)
+    operators = _replace(operators, "mass_model", {(k, view.dirichlet): SlabMass(view, k)
                                                    for k, view in views if k in (1, 2)})
     laplacian = dict(operators.laplacian_lumping)
     for k, view in views:

@@ -180,7 +180,7 @@ def test_slab_mass_model_conditions_the_one_form_mass(seq):
     from mrx.slab_mass import SlabMass
     from mrx.solvers import lanczos_bounds
     odd = seq.odd
-    P = ReducedAtom(SlabMass(seq, seq.operators, 1), odd.reduction[(1, odd.dirichlet)])
+    P = ReducedAtom(SlabMass(seq, 1), odd.reduction[(1, odd.dirichlet)])
     M = odd.M[1]
     b = M @ jnp.asarray(np.random.default_rng(0).standard_normal(odd.n(1)))
     lo, hi = lanczos_bounds(lambda x: M @ x, b, P.apply, 40)
