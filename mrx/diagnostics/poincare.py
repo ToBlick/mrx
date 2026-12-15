@@ -583,10 +583,13 @@ def _batch_sections(seq, sections, crossings, escape, steps_per_period, directio
     return out
 
 
-def poincare(seq, dof, *, lines=160, periods=400, planes=5, seed=0, name="field", reseed=0, padding=None,
-             sections="phi", min_steps=MIN_STEPS_PER_PERIOD):
+def poincare(seq, dof, *, name="field", **options):
     """The Poincare sections of the field given by the 2-form ``dof`` on ``seq``, a Dirichlet 2-form or, with a flux
     through the wall, a free one (:func:`logical_field`). The lines of a free one can leave through the wall.
+
+    The ``options`` are the keywords ``lines``, ``periods``, ``planes``, ``seed``, ``reseed``, ``padding``,
+    ``sections`` and ``min_steps`` of :func:`poincare_many`, whose signature holds their defaults. They are described
+    here.
 
     ``lines`` field lines (:func:`_seeds_many`) are traced for ``periods`` field periods with at least ``min_steps``
     steps per period and cut at the ``planes`` (a count or the planes themselves, see :func:`planes_for`).
@@ -621,8 +624,7 @@ def poincare(seq, dof, *, lines=160, periods=400, planes=5, seed=0, name="field"
     * ``steps`` (per period), ``nfp``, ``bz_over_b`` (the range of ``B^zeta/|B|``) and ``walltime`` (seconds of
       the main trace).
     """
-    return poincare_many(seq, [dof], lines=lines, periods=periods, planes=planes, seed=seed, names=[name],
-                         reseed=reseed, padding=padding, sections=sections, min_steps=min_steps)[0]
+    return poincare_many(seq, [dof], names=[name], **options)[0]
 
 
 def poincare_many(seq, dofs, *, lines=160, periods=400, planes=5, seed=0, names=None, reseed=0, padding=None,
@@ -769,33 +771,31 @@ def poincare_many(seq, dofs, *, lines=160, periods=400, planes=5, seed=0, names=
     return results
 
 
-def trace_archive(seq, fields, *, lines=160, periods=400, planes=5, seed=0, source="", reseed=0, padding=None,
-                  sections="phi", min_steps=MIN_STEPS_PER_PERIOD):
+def trace_archive(seq, fields, *, source="", sections="phi", **options):
     """Trace several fields on ``seq`` into one archive and return ``(archive, results)``.
 
     ``fields`` maps a name to ``(B, step)``, with ``B`` the odd Dirichlet 2-form of the field and ``step`` the
     relaxation step it belongs to. All fields are traced together by :func:`poincare_many` with the same
-    ``lines``, ``periods``, ``planes``, ``seed``, ``reseed`` rounds, ``padding`` lines (archived under
-    ``<name>_pad_...``), ``sections`` and ``min_steps``, and ``results`` maps each name to its result. The pressure
+    ``sections`` and ``options``, the keywords ``lines``, ``periods``, ``planes``, ``seed``, ``reseed``,
+    ``padding`` and ``min_steps`` of :func:`poincare_many` (described at :func:`poincare`), and ``results`` maps
+    each name to its result. The lines of ``padding`` are archived under ``<name>_pad_...``. The pressure
     of each field (:func:`mrx.relaxation.physics.compute_force`, the 3-form the shells control, in its zero-mean gauge)
     is evaluated at every crossing. ``archive`` is a flat dict of arrays, the content of the ``trace.npz`` of
     ``scripts/poincare_trace.py`` (see there for the keys), and ``source`` describes the run in it.
     """
-    planes = planes_for(seq, planes)
     volume = float(jnp.sum(seq.quad.w * seq.jacobian_j))
 
     @jax.jit
     def pressure_at(p, x):
         return jax.vmap(Pushforward(DiscreteFunction(p, seq.basis_3, seq.even.E(3)), seq.map, 3))(x)[:, 0]
 
-    labels = seq.map.section_labels if sections == "zeta" else ("R", "Z")
-    archive = {"fields": np.array(list(fields)), "planes": np.array(planes), "resolution": np.array(seq.ns),
-               "p": seq.p, "nfp": seq.nfp, "symmetry": np.array(seq.symmetry), "steps": steps_for(planes, min_steps),
-               "sections": np.array(sections), "section_labels": np.array(labels), "source": np.array(source)}
-    batched = poincare_many(seq, [B for B, _ in fields.values()], lines=lines, periods=periods, planes=planes,
-                            seed=seed, names=list(fields), reseed=reseed, padding=padding, sections=sections,
-                            min_steps=min_steps)
+    batched = poincare_many(seq, [B for B, _ in fields.values()], names=list(fields), sections=sections, **options)
     results = dict(zip(fields, batched))
+    labels = seq.map.section_labels if sections == "zeta" else ("R", "Z")
+    archive = {"fields": np.array(list(fields)), "planes": np.array(list(batched[0]["sections"])),
+               "resolution": np.array(seq.ns), "p": seq.p, "nfp": seq.nfp, "symmetry": np.array(seq.symmetry),
+               "steps": batched[0]["steps"], "sections": np.array(sections), "section_labels": np.array(labels),
+               "source": np.array(source)}
     for name, (B, step) in fields.items():
         B = jnp.asarray(B)
         p = jnp.asarray(compute_force(B, seq)[1])
