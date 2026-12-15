@@ -44,11 +44,6 @@ if TYPE_CHECKING:
     from mrx.derham_sequence import DeRhamSequence
 
 
-def _as_single_component(values: Array) -> Array:
-    """A scalar or length-1 array reshaped to ``(1,)``."""
-    return jnp.reshape(jnp.asarray(values), (1,))
-
-
 def _ring(form, c, a):
     """The raw coefficient indices of radial ring ``a`` of component ``c`` of the k-form space ``form``, shape
     ``(n_theta, n_zeta)``."""
@@ -112,25 +107,6 @@ def greville_axes(seq) -> tuple[_GrevilleAxis, _GrevilleAxis, _GrevilleAxis]:
             point_rule=(pts[:, None], jnp.ones((pts.shape[0], 1), dtype=pts.dtype)),
             span_rule=span_rule))
     return tuple(axes)
-
-
-def _wrap_periodic_point(seq, xi):
-    """The logical point ``xi`` with its periodic coordinates wrapped into ``[0, 1)``."""
-    # periodic Greville spans run past x = 1 (at even p the last one is [1 - h/2, 1 + h/2])
-    wrapped = []
-    for axis, basis in enumerate(seq.basis_0.Lambda):
-        coord = xi[axis]
-        if basis.type == 'periodic':
-            coord = jnp.mod(coord, 1.0)
-        wrapped.append(coord)
-    return jnp.asarray(wrapped)
-
-
-def _wrapped(seq, v, k):
-    """``v`` with its periodic coordinates wrapped into ``[0, 1)`` first, as a vector (of length one at k = 3)."""
-    if k == 3:
-        return lambda x: _as_single_component(v(_wrap_periodic_point(seq, x)))
-    return lambda x: v(_wrap_periodic_point(seq, x))
 
 
 def _greville_moments(fn, rules) -> Array:
@@ -399,7 +375,12 @@ def interpolate(seq: "DeRhamSequence", f, k: int):
     ``r = 0``, and the theta part of a 1-form and the ``dtheta dzeta`` part of a 2-form vanish there. The pullback
     of a smooth field in space has these properties."""
     axes = seq.greville
-    logical = _wrapped(seq, f, k) if k else None
+
+    def logical(x):
+        # the components of f as a vector. The periodic Greville spans run past x = 1 (at even p the last one is
+        # [1 - h/2, 1 + h/2]), so theta and zeta are wrapped into [0, 1) first.
+        return jnp.reshape(f(x.at[1:].set(jnp.mod(x[1:], 1.0))), (-1,))
+
     coeffs = []
     for c in range(3 if k in (1, 2) else 1):
         # per axis: histopolated (span rule, histopolation matrix) or collocated (point, collocation matrix)
@@ -408,7 +389,7 @@ def interpolate(seq: "DeRhamSequence", f, k: int):
             x_r, x_t, x_z = (ax.point_rule[0][:, 0] for ax in axes)
             r, t, z = jnp.meshgrid(x_r, x_t, x_z, indexing='ij')
             pts = jnp.stack([r.ravel(), t.ravel(), z.ravel()], axis=-1)
-            m = jax.lax.map(lambda xi: _as_single_component(f(xi)), pts,
+            m = jax.lax.map(lambda xi: jnp.reshape(f(xi), (1,)), pts,
                             batch_size=mrx.MAP_BATCH_SIZE_INNER).reshape(len(x_r), len(x_t), len(x_z))
         else:
             rules = tuple(ax.span_rule if h else ax.point_rule for ax, h in zip(axes, hist))
