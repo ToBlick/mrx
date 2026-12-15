@@ -47,8 +47,8 @@ therefore reuses the compiled programs, while changing a static attribute during
 them. To change the resolution, build a new sequence.
 """
 import copy
+import dataclasses
 
-import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -462,11 +462,10 @@ class DeRhamSequence():
             # a parity view reuses the preconditioners of the full sequence, restricted to its space. The full
             # sequence's build_preconditioners builds its views.
             base = self._base._require_operators()
-            ops = op.new_operators(self)
-            ops = eqx.tree_at(lambda o: (o.mass_lumping, o.laplacian_lumping, o.mass_model), ops,
-                              tuple({key: ReducedAtom(atom, self.reduction[key]) for key, atom in atoms.items()}
-                                    for atoms in (base.mass_lumping, base.laplacian_lumping, base.mass_model)),
-                              is_leaf=lambda x: x is None or isinstance(x, dict))
+            mass, laplacian, model = ({key: ReducedAtom(atom, self.reduction[key]) for key, atom in atoms.items()}
+                                      for atoms in (base.mass_lumping, base.laplacian_lumping, base.mass_model))
+            ops = dataclasses.replace(op.new_operators(self), mass_lumping=mass, laplacian_lumping=laplacian,
+                                      mass_model=model)
             self.operators = ops
             return ops
         ops = op.assemble_preconditioners(self, op.new_operators(self), degrees)

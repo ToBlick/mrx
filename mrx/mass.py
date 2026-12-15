@@ -22,6 +22,7 @@ The work is split into a static part and a geometry part. :func:`mass_plan` and
 weights, and :func:`build_mass_diagonal` returns ``diag(M_k)`` by :func:`diagonal_contraction`.
 """
 
+import dataclasses
 from typing import Optional
 
 import equinox as eqx
@@ -115,7 +116,7 @@ def attach_weights(seq, geometry):
         return (W * w).reshape(q + W.shape[1:])
 
     mass_weights = {k: grid(mass_weight(k, metric, metric_inv, jac[:, None, None])) for k in range(4)}
-    return eqx.tree_at(lambda g: g.mass_weights, geometry, mass_weights, is_leaf=lambda x: x is None)
+    return dataclasses.replace(geometry, mass_weights=mass_weights)
 
 
 @eqx.filter_jit

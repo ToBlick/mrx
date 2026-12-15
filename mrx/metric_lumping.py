@@ -32,6 +32,7 @@ metric averages of the Laplacian are then taken per level.
 
 from __future__ import annotations
 
+import dataclasses
 import os
 
 import numpy as np
@@ -539,8 +540,7 @@ def _build_strips(p, specs, comps):
     strips = _Strips(jnp.asarray(left), jnp.asarray(right) if laplacian else None,
                      jnp.asarray(lam) if laplacian else None, jnp.asarray(lam_z) if laplacian else None,
                      inv=None, **dev)
-    return eqx.tree_at(lambda s: s.inv, strips, _schur_inverse(p, strips, jnp.asarray(ass)),
-                       is_leaf=lambda x: x is None)
+    return dataclasses.replace(strips, inv=_schur_inverse(p, strips, jnp.asarray(ass)))
 
 # --------------------------------------------------------------------------- #
 # The applied payload                                                          #
@@ -797,8 +797,7 @@ class _Atom:
         self._specs = [dict(s, rows=jnp.asarray(s["rows"])) for s in specs]
         payload = _batch(self._specs, core, core_inv, self._n)
         if comps:
-            payload = eqx.tree_at(lambda q: q.strips, payload, _build_strips(payload, specs, comps),
-                                  is_leaf=lambda x: x is None)
+            payload = dataclasses.replace(payload, strips=_build_strips(payload, specs, comps))
         self._payload = to_precond(payload)
 
     def reduced(self, X):
