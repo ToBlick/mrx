@@ -138,8 +138,7 @@ def _iota_from_current(st, current, psi_edge, nfp, deg=20):
 
 
 def read_desc(path):
-    """Read a DESC output file and return its state (:mod:`mrx.equilibria`). The state also holds DESC's
-    resolutions ``L``, ``M``, ``N``."""
+    """Read a DESC output file and return its state (:mod:`mrx.equilibria`)."""
     with h5py.File(path, "r") as fh:
         cls = fh["__class__"][()].decode() if "__class__" in fh else ""
         if cls.endswith("EquilibriaFamily"):
@@ -154,8 +153,7 @@ def read_desc(path):
         if isinstance(eq.get("_anisotropy"), h5py.Group):
             raise NotImplementedError(f"{path}: anisotropic pressure")
         nfp, psi_edge = int(eq["_NFP"][()]), float(eq["_Psi"][()])
-        st = dict(nfp=nfp, L=int(eq["_L"][()]), M=int(eq["_M"][()]), N=int(eq["_N"][()]),
-                  X1=_block(eq, "R", nfp), X2=_block(eq, "Z", nfp), LA=_block(eq, "L", nfp))
+        st = dict(nfp=nfp, X1=_block(eq, "R", nfp), X2=_block(eq, "Z", nfp), LA=_block(eq, "L", nfp))
         pressure = _profile(eq["_pressure"], path)
         if isinstance(eq["_iota"], h5py.Dataset):             # the string None: current-constrained
             iota = _iota_from_current(st, _profile(eq["_current"], path), psi_edge, nfp)

@@ -63,7 +63,7 @@ def read_state(path):
     nfp, _, _, _, hmap = (int(v) for v in _numbers(block("global")[0]))
     if hmap not in (1, 21):
         raise ValueError(f"{path}: GVEC map hmap = {hmap}, MRX reads hmap = 1 (cylindrical) and 21 (G-frame)")
-    st = {"nfp": nfp, "hmap": hmap}
+    st = {"nfp": nfp}
     for name in ("X1", "X2", "LA"):
         n_base, deg, _, n_modes, sin_cos, _ = (int(v) for v in _numbers(block(f"{name}_base")[0]))
         rows = np.array([_numbers(ln) for ln in block(f"{name}:")])

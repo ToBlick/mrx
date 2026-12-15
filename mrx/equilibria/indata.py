@@ -114,13 +114,13 @@ def _values(chunk):
     return out
 
 
-def parse_namelist(text, group="indata"):
-    """The assignments of the namelist ``&group`` in ``text``: a dict from the upper-case name to a dict from the
+def parse_namelist(text):
+    """The assignments of the namelist ``&INDATA`` in ``text``: a dict from the upper-case name to a dict from the
     index tuple (empty for an unindexed name) to the list of values, which fill the array from that index on."""
     text = _strip_comments(text)
-    start = re.search(rf"&{group}\b", text, flags=re.IGNORECASE)
+    start = re.search(r"&indata\b", text, flags=re.IGNORECASE)
     if start is None:
-        raise ValueError(f"no &{group.upper()} namelist")
+        raise ValueError("no &INDATA namelist")
     body = text[start.end():]
     end = re.search(r"(^|\s)/\s*($|\n)|&end\b", body, flags=re.IGNORECASE | re.MULTILINE)
     body = body if end is None else body[:end.start()]
@@ -159,11 +159,6 @@ def _vector(nl, name, lower):
     for i, v in pos.items():
         out[i - lower] = v
     return out
-
-
-def _aux(nl, name):
-    """A knot array ``*_AUX_S`` or ``*_AUX_F``. VMEC takes the knots up to the first that does not increase."""
-    return _vector(nl, name, 1)
 
 
 def _knots(s, f):
@@ -584,13 +579,14 @@ def read_indata(path):
         path=str(path), nfp=int(_scalar(nl, "NFP", 1)), phiedge=float(_scalar(nl, "PHIEDGE", 1.0)),
         flip=m1_sum("RBC") * m1_sum("ZBS") < 0.0,
         pmass_type=str(_scalar(nl, "PMASS_TYPE", "power_series")), am=_vector(nl, "AM", 0),
-        am_aux_s=_aux(nl, "AM_AUX_S"), am_aux_f=_aux(nl, "AM_AUX_F"),
+        am_aux_s=_vector(nl, "AM_AUX_S", 1), am_aux_f=_vector(nl, "AM_AUX_F", 1),
         pres_scale=float(_scalar(nl, "PRES_SCALE", 1.0)), spres_ped=float(_scalar(nl, "SPRES_PED", 1.0)),
         bloat=float(_scalar(nl, "BLOAT", 1.0)), ncurr=ncurr,
         pcurr_type=str(_scalar(nl, "PCURR_TYPE", "power_series")), ac=_vector(nl, "AC", 0),
-        ac_aux_s=_aux(nl, "AC_AUX_S"), ac_aux_f=_aux(nl, "AC_AUX_F"), curtor=float(_scalar(nl, "CURTOR", 0.0)),
+        ac_aux_s=_vector(nl, "AC_AUX_S", 1), ac_aux_f=_vector(nl, "AC_AUX_F", 1),
+        curtor=float(_scalar(nl, "CURTOR", 0.0)),
         piota_type=str(_scalar(nl, "PIOTA_TYPE", "power_series")), ai=_vector(nl, "AI", 0),
-        ai_aux_s=_aux(nl, "AI_AUX_S"), ai_aux_f=_aux(nl, "AI_AUX_F"), rbc=modes("RBC"), zbs=modes("ZBS"),
+        ai_aux_s=_vector(nl, "AI_AUX_S", 1), ai_aux_f=_vector(nl, "AI_AUX_F", 1), rbc=modes("RBC"), zbs=modes("ZBS"),
         raxis_cc=_vector(nl, "RAXIS_CC", 0), zaxis_cs=_vector(nl, "ZAXIS_CS", 0))
 
 
