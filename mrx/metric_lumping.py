@@ -741,37 +741,39 @@ def _batch(specs, core, core_inv, n_full, X=None, strips=None):
 
 
 @eqx.filter_jit
-def _apply_batched(p, x, core_inv, alpha, shift):
-    """Apply the :class:`_Batched` ``p`` to ``x``. ``core_inv`` replaces ``p.core_inv`` when given. ``alpha``
-    (per block and axis) weighs the Laplacian's Kronecker terms, ``None`` for all ones. ``shift`` is ``1/eps`` of
-    the shifted-stiffness preconditioner and ``None`` otherwise. It runs in :data:`~mrx.precision.LOW_DTYPE`
-    and returns the precision of ``x``."""
+def _apply_batched(p, x, shifted=None):
+    """Apply the :class:`_Batched` ``p`` to ``x``. ``shifted`` is ``None``, or ``(core_inv, alpha, shift)`` for the
+    shifted-stiffness preconditioner: ``core_inv`` replaces ``p.core_inv``, ``alpha`` (per block and axis) weighs
+    the Laplacian's Kronecker terms and ``shift`` is ``1/eps``. It runs in :data:`~mrx.precision.LOW_DTYPE` and
+    returns the precision of ``x``."""
     dtype, x = x.dtype, x.astype(LOW_DTYPE)
-    core_inv, alpha, shift = (None if v is None else jnp.asarray(v, LOW_DTYPE) for v in (core_inv, alpha, shift))
     nb = p.pre.shape[0]
     xb = jnp.sum(p.in_w * x[p.in_idx], axis=-1).reshape((nb,) + p.N) * p.pre
-    if p.strips is not None and shift is None:
-        y = _strip_solve(p, xb)
+    if shifted is None:
+        core_inv = p.core_inv
+        y = _block_solve(p, xb) if p.strips is None else _strip_solve(p, xb)
     else:
-        y = _block_solve(p, xb, alpha, shift)
+        core_inv, alpha, shift = (jnp.asarray(v, LOW_DTYPE) for v in shifted)
+        y = _block_solve(p, xb, (alpha, shift))
     y = y * p.post
-    core = (p.core_inv if core_inv is None else core_inv) @ jnp.sum(p.core_w * x[p.core_idx], axis=-1)
+    core = core_inv @ jnp.sum(p.core_w * x[p.core_idx], axis=-1)
     z = jnp.concatenate([y.reshape(-1), core])
     return jnp.sum(p.out_w * z[p.out_idx], axis=-1).astype(dtype)
 
 
-def _block_solve(p, xb, alpha, shift):
-    """Every block of the batch ``xb`` inverted on its own, by fast diagonalisation."""
+def _block_solve(p, xb, shifted=None):
+    """Every block of the batch ``xb`` inverted on its own, by fast diagonalisation. ``shifted`` is ``None`` or
+    ``(alpha, shift)`` as in :func:`_apply_batched`."""
     y = jnp.einsum('bia,bjc,bkd,bacd->bijk', *p.left, xb)
     if p.lam is not None:
-        lam = p.lam if alpha is None else tuple(alpha[:, a, None] * p.lam[a] for a in range(3))
+        lam = p.lam if shifted is None else tuple(shifted[0][:, a, None] * p.lam[a] for a in range(3))
         denom = lam[0][:, :, None, None] + lam[1][:, None, :, None] + lam[2][:, None, None, :]
-        if shift is None:
+        if shifted is None:
             # the kernel (the constants) is dropped
             null = jnp.abs(denom) < KERNEL_DROP * jnp.max(jnp.abs(denom), axis=(1, 2, 3), keepdims=True)
             y = jnp.where(null, 0.0, y / jnp.where(null, 1.0, denom))
         else:
-            y = shift * y / (denom + shift)
+            y = shifted[1] * y / (denom + shifted[1])
         y = jnp.einsum('bia,bjc,bkd,bacd->bijk', *p.right, y)
     return y
 
@@ -805,14 +807,14 @@ class _Atom:
 
     def apply_reduced(self, payload, x):
         """``X^T P X x`` for the payload of :meth:`reduced`."""
-        return _apply_batched(payload, jnp.asarray(x), None, None, None)
+        return _apply_batched(payload, jnp.asarray(x))
 
     def apply(self, x):
         """Apply the preconditioner to a coefficient vector of the free degrees of freedom."""
         p = self._payload
         if self.parity_projector is None:
-            return _apply_batched(p, jnp.asarray(x), None, None, None)
-        return self.parity_projector(lambda v: _apply_batched(p, v, None, None, None), jnp.asarray(x))
+            return _apply_batched(p, jnp.asarray(x))
+        return self.parity_projector(lambda v: _apply_batched(p, v), jnp.asarray(x))
 
 
 @register_arrays
@@ -887,7 +889,7 @@ class MetricLumpingLaplacian(_Atom):
         p, strong = (self._payload if payload is None else payload), self._strong
 
         def apply(x):
-            return _apply_batched(p, jnp.asarray(x), core_inv, strong, 1.0 / eps)
+            return _apply_batched(p, jnp.asarray(x), (core_inv, strong, 1.0 / eps))
         return apply
 
 
