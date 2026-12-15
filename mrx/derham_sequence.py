@@ -460,10 +460,9 @@ class DeRhamSequence():
         ``n_r >= p + 2``."""
         self._require_geometry()
         if self.parity is not None:
-            # a parity view reuses the preconditioners of the full sequence, restricted to its space
-            base = self._base.operators
-            if base is None:
-                base = self._base.build_preconditioners(degrees)
+            # a parity view reuses the preconditioners of the full sequence, restricted to its space. The full
+            # sequence's build_preconditioners builds its views.
+            base = self._base._require_operators()
             ops = op.new_operators(self)
             ops = eqx.tree_at(lambda o: (o.mass_lumping, o.laplacian_lumping, o.mass_model), ops,
                               tuple({key: ReducedAtom(atom, self.reduction[key]) for key, atom in atoms.items()}

@@ -36,6 +36,7 @@ from scipy.linalg import block_diag
 
 
 import mrx
+from mrx.differential_forms import DERIV_AXES
 from mrx.extraction_operators import _CORE_BLOCKS, _SURGERY, _core_vectors, get_xi, prolongation, ring_layout
 from mrx.spline_bases import DerivativeSpline, SplineBasis, basis_table
 
@@ -410,7 +411,7 @@ def interpolate(seq: "DeRhamSequence", f, k: int):
     coeffs = []
     for c in range(3 if k in (1, 2) else 1):
         # per axis: histopolated (span rule, histopolation matrix) or collocated (point, collocation matrix)
-        hist = [(j == c) if k == 1 else (j != c) if k == 2 else k == 3 for j in range(3)]
+        hist = [j in DERIV_AXES[k][c] for j in range(3)]
         if k == 0:
             x_r, x_t, x_z = (ax.point_rule[0][:, 0] for ax in axes)
             r, t, z = jnp.meshgrid(x_r, x_t, x_z, indexing='ij')

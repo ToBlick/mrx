@@ -482,9 +482,9 @@ def newton_mr(A, P, b, x0, tol, maxiter, norm):
     x = x0
     bnorm = norm(b)
     r0 = b - A(x)
+    rnorm = norm(r0)
 
     def solve(_):
-        rnorm = norm(r0)
         d, info, npc = minres(A, r0 / rnorm, M=P, tol=tol * bnorm / rnorm, maxiter=maxiter,
                               npc_exit=True, norm=norm, reorthogonalize=True)
 
@@ -501,5 +501,5 @@ def newton_mr(A, P, b, x0, tol, maxiter, norm):
     def skip(_):
         return x, r0, jnp.zeros((), jnp.int32)
 
-    x, r, its = jax.lax.cond(norm(r0) > tol * bnorm, solve, skip, None)
+    x, r, its = jax.lax.cond(rnorm > tol * bnorm, solve, skip, None)
     return x, jnp.where(norm(r) <= tol * bnorm, its, -its)

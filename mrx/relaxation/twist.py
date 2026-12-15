@@ -270,7 +270,7 @@ def slip_changes(seq, s_q, n):
         load = odd.vector_load_values(jnp.concatenate([zeros, f[:, None]], axis=1), 1, 1)
         a, _ = solve_singular_cg(lambda x: _mass(odd, x * m, 1) * m, load * m, jnp.zeros((0, load.size)),
                                  precond_matvec=lambda r: model.apply(r * m) * m, tol=odd.tol, maxiter=odd.maxiter)
-        return to_working(odd.G[1] @ to_working(a))
+        return odd.G[1] @ to_working(a)
     return jax.lax.map(one, S.T)
 
 
