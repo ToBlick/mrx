@@ -377,11 +377,11 @@ class SlabMass:
         E = seq.extraction[(k, seq.dirichlet)]
         n = E.forward_shape[0]
         self._n = n
-        shapes = [tuple(int(v) for v in s) for s in getattr(seq, f"basis_{k}").shape]
+        form = seq.forms[k]
+        shapes = [tuple(int(v) for v in s) for s in form.shape]
         apply_mass = _ProbedMass(seq.M[k], seq.free_projector(k))
         mass_1d = _kron_mass_model_1d(seq, k)
-        layouts, info = _layout(E, shapes, seq.p, ring_layout(getattr(seq, f"basis_{k}"), seq.dirichlet,
-                                                               seq.theta_counts, seq.axis_order))
+        layouts, info = _layout(E, shapes, seq.p, ring_layout(form, seq.dirichlet, seq.theta_counts, seq.axis_order))
         # the mass couples degrees of freedom less than p + 1 theta cells apart
         blocks = [_probe(apply_mass, idx, sizes, n, info, seq.p + 1) for idx, sizes in layouts]
         nz, ns, b = layouts[0][0].shape
