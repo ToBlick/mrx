@@ -23,12 +23,13 @@ The profiles are VMEC's (``profile_functions.f``), the types in :data:`PMASS_TYP
 :data:`PCURR_TYPES`. Their argument is the normalised toroidal flux ``s``, so VMEC's ``APHI``, which only places
 VMEC's radial grid, does not enter. ``BLOAT`` stretches the argument of the pressure and the current, as in VMEC.
 
-Not supported, and an error when the namelist asks for it: ``LASYM = T`` (MRX is stellarator symmetric), ``LRFP = T``
-(the poloidal flux as the radial label), ``NCURR`` other than 0 or 1, and ``GAMMA != 0``. With ``GAMMA != 0`` VMEC's
-profile is the mass ``M(s)`` of an adiabatic law and the pressure is ``M(s) / V'(s)^GAMMA``, with ``V'`` the volume
-derivative of the equilibrium VMEC finds. That pressure is not a profile of the namelist alone. VMEC's numerical
-controls (``MPOL``, ``NTOR``, ``NS_ARRAY``, ``FTOL_ARRAY``, ``NITER_ARRAY``, ``DELT``, ``NSTEP``, ``APHI``, the
-preconditioner and the output flags) are not read, and neither is anything else in the namelist.
+Not supported, and an error when the namelist asks for it: ``LASYM = T`` (the reader and the fill take the
+stellarator-symmetric boundary ``RBC``, ``ZBS`` only), ``LRFP = T`` (the poloidal flux as the radial label), ``NCURR``
+other than 0 or 1, and ``GAMMA != 0``. With ``GAMMA != 0`` VMEC's profile is the mass ``M(s)`` of an adiabatic law
+and the pressure is ``M(s) / V'(s)^GAMMA``, with ``V'`` the volume derivative of the equilibrium VMEC finds. That
+pressure is not a profile of the namelist alone. VMEC's numerical controls (``MPOL``, ``NTOR``, ``NS_ARRAY``,
+``FTOL_ARRAY``, ``NITER_ARRAY``, ``DELT``, ``NSTEP``, ``APHI``, the preconditioner and the output flags) are not read,
+and neither is anything else in the namelist.
 
 The angles. VMEC's poloidal angle runs counter-clockwise in the ``(R, Z)`` plane (it flips a clockwise boundary, then
 negates ``AI``), MRX's clockwise, so that ``(r, theta, zeta)`` are right-handed. :meth:`Indata.iota` is the
@@ -548,7 +549,8 @@ def read_indata(path):
     with open(path) as fh:
         nl = parse_namelist(fh.read())
     if _scalar(nl, "LASYM", False):
-        raise ValueError(f"{path}: LASYM = T, but MRX is stellarator symmetric (R a cosine and Z a sine series)")
+        raise ValueError(f"{path}: LASYM = T is not supported, the namelist reader and its fill take the "
+                         f"stellarator-symmetric boundary RBC, ZBS only (R a cosine and Z a sine series)")
     if _scalar(nl, "LRFP", False):
         raise ValueError(f"{path}: LRFP = T (the poloidal flux as the radial label) is not supported, MRX's label is the "
                          f"toroidal flux")
