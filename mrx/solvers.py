@@ -391,10 +391,10 @@ def minres(A_matvec, b, *, M, tol, maxiter, norm, npc_exit=False, reorthogonaliz
         )
 
     final_state = jax.lax.while_loop(cond_fn, body_fn, init_state)
-    x_final = final_state.x.astype(dtype)
     info = jnp.where(final_state.converged, final_state.k, -final_state.k)
     if npc_exit:
-        # The NPC direction is the preconditioned residual of the frozen iterate.
-        d_npc = M(b - A_matvec(final_state.x)).astype(dtype)
-        return jnp.where(final_state.npc, d_npc, x_final), info, final_state.npc
-    return x_final, info
+        # The NPC direction is the preconditioned residual of the frozen iterate, formed only when the exit is taken
+        x_out = jax.lax.cond(final_state.npc, lambda x: M(b - A_matvec(x)).astype(dtype), lambda x: x.astype(dtype),
+                             final_state.x)
+        return x_out, info, final_state.npc
+    return final_state.x.astype(dtype), info
