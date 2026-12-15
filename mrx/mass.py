@@ -30,7 +30,9 @@ import jax.numpy as jnp
 import numpy as np
 
 import mrx.double_single as ds
+from mrx.differential_forms import DERIV_AXES
 from mrx.precision import PAIRS
+from mrx.symmetry import mirror_component
 
 
 class SumfactPlan(eqx.Module):
@@ -163,8 +165,6 @@ def build_mass_diagonal(seq, k, c, theta=None, weight=None):
     ``weight`` (on the quadrature grid, quadrature weights included) the diagonal is that of the component's mass
     with this weight in place of the one of ``M_k``. The diagonal is computed directly, without applying ``M_k``.
     """
-    from mrx.differential_forms import DERIV_AXES  # noqa: PLC0415
-    from mrx.symmetry import mirror_component  # noqa: PLC0415
     plan = seq.mass_plan[k]
     W = seq.geometry.mass_weights[k][..., c, c] if weight is None else weight
     R, T, Z = plan.tables_c
