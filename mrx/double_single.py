@@ -13,8 +13,6 @@ can be applied without a scatter, and :func:`contract` and :func:`dot` are the t
 Host data (NumPy float64) enters through :func:`from_host`, which splits each number into its two parts exactly.
 """
 
-from typing import Optional
-
 import equinox as eqx
 import jax
 import jax.numpy as jnp
@@ -360,9 +358,3 @@ def sumfact(tables_r, tables_c, shapes_r, shapes_c, weights, x, scalar_weight=Fa
     for a, t in enumerate(tables_r):
         v = along(v, t.from_idx, t.from_val, a + 1)
     return concatenate([v[c, :s[0], :s[1], :s[2]].reshape(-1) for c, s in enumerate(shapes_r)])
-
-
-def host_matrix(A) -> Optional[DS]:
-    """A dense host matrix as a :class:`DS`, or ``None`` for an empty one."""
-    A = np.asarray(A, dtype=np.float64)
-    return None if A.size == 0 else from_host(A)
