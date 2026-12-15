@@ -33,7 +33,7 @@ in the code and does not belong in user docs.
 ## Working in the code
 
 - **Checkpoints are tied to their discretisation.** `read_field` raises on a checkpoint written on another mesh,
-  degree, `nfp`, symmetry, knots, ring theta counts or `map_theta`. `read_checkpoint` checks the same.
+  degree, `nfp`, symmetry, knots, ring theta counts, `map_theta` or `axis_order`. `read_checkpoint` checks the same.
   Rebuild the sequence from `checkpoint_attrs(path)` first.
 - **Krylov extremes are not modes.** Ritz values from a MINRES or CG run do not give the low end of a spectrum. Use
   LOBPCG for that.

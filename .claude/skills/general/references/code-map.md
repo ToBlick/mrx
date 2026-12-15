@@ -53,7 +53,7 @@ refused.
 ## Data model
 
 - `DeRhamSequence` (`mrx/derham_sequence.py`): static topology, a pytree (`mrx/pytree.py`).
-- `SequenceGeometry` (`mrx/geometry.py`, eqx.Module): map, `metric`, `metric_inv`, `jacobian` at the
+- `SequenceGeometry` (`mrx/geometry.py`, eqx.Module): map, `metric_jkl`, `metric_inv_jkl`, `jacobian_j` at the
   quadrature points. DPhi is not stored.
 - `SequenceOperators` (`mrx/operators.py`): mass atoms, Laplacian atoms, harmonic forms, keyed `(k, dirichlet)`.
 - Harmonic forms: `compute_nullspaces`, `harmonic_rayleigh` in `mrx/nullspace.py`.
@@ -95,7 +95,8 @@ conversions `lift`, `to_working`, `low`. A solve returns its accumulated solutio
   field unseeded.
 - `initial_conditions.py`: `initial_field`, `potential_two_form`. The field is in the file's units, tesla, not
   normalised (since #58): E, F, helicity in T^2 m^3, T^2 m^1/2, T^2 m^4 per field period.
-- `config.py`: tyro dataclasses `RelaxConfig(geometry, seed, descent, newton, budget, drive, output)`.
+- `config.py`: tyro dataclasses `RelaxConfig(geometry, iota, seed, descent, newton, budget, drive, pressure, current, mesh,
+  output)`.
 
 ## Equilibrium input (`concepts/equilibrium_input.md`, `mrx/equilibria/`)
 
