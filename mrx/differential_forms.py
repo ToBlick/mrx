@@ -51,17 +51,12 @@ class DifferentialForm:
         self.nr, self.nt, self.nz = ns
         self.dr, self.dt, self.dz = (n - (t == "clamped") for n, t in zip(ns, types))
         n_axis = ((self.nr, self.nt, self.nz), (self.dr, self.dt, self.dz))
-        self._deriv_axes = DERIV_AXES[k]
         self.bases = tuple(TensorBasis([(self.dLambda if a in d else self.Lambda)[a] for a in range(3)])
-                           for d in self._deriv_axes)
-        self.shape = tuple(tuple(n_axis[a in d][a] for a in range(3)) for d in self._deriv_axes)
+                           for d in DERIV_AXES[k])
+        self.shape = tuple(tuple(n_axis[a in d][a] for a in range(3)) for d in DERIV_AXES[k])
         sizes = [math.prod(s) for s in self.shape] + [0]
         self.n1, self.n2 = sizes[:2]
         self.n = sum(sizes)
-
-    def derivative_axes(self, c):
-        """Return the axes on which component ``c`` uses the derivative splines."""
-        return self._deriv_axes[c]
 
     def raw_blocks(self, raw):
         """Split a vector of spline coefficients (before the extraction of the sequence) into

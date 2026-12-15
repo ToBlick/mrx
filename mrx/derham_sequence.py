@@ -55,7 +55,7 @@ import numpy as np
 
 import mrx
 import mrx.operators as op
-from mrx.differential_forms import DifferentialForm
+from mrx.differential_forms import DERIV_AXES, DifferentialForm
 from mrx.extraction_operators import (build_extraction, conforming_restriction, core_gram_inverse, dirichlet_dofs,
                                       gram_blocks)
 from mrx.geometry import SYMMETRIES, SequenceGeometry, map_jacobian_at
@@ -115,7 +115,8 @@ class DeRhamSequence():
     the parity views :attr:`even` and :attr:`odd` of a half-period sequence.
 
     Attributes:
-        basis_0 .. basis_3: the k-form bases (:class:`~mrx.differential_forms.DifferentialForm`).
+        basis_0 .. basis_3: the k-form bases (:class:`~mrx.differential_forms.DifferentialForm`), also as the
+            tuple :attr:`forms`.
         quad: the :class:`~mrx.quadrature.QuadratureRule`.
         half_period: whether the quadrature covers only half the zeta period (:mod:`mrx.symmetry`).
         geometry: the installed geometry (:meth:`set_geometry_from_map`), ``None`` before the first map.
@@ -186,7 +187,7 @@ class DeRhamSequence():
         self.reduction = None
         self.extraction, self.core = self._extractions()
         # the position of each Dirichlet DoF among the free DoFs, per degree (restrict and extend)
-        forms = (self.basis_0, self.basis_1, self.basis_2, self.basis_3)
+        forms = self.forms
         self._dirichlet_dofs = {k: jnp.asarray(dirichlet_dofs(forms[k], self.theta_counts, self.extraction[(k, False)],
                                                               self.extraction[(k, True)], K))
                                 for k in range(4)}
@@ -225,7 +226,7 @@ class DeRhamSequence():
     def _extractions(self):
         """The extraction operators and their axis rows for every ``(k, dirichlet)``."""
         built = {(k, d): build_extraction(form, d, self.theta_counts, self.axis_order)
-                 for k, form in enumerate((self.basis_0, self.basis_1, self.basis_2, self.basis_3))
+                 for k, form in enumerate(self.forms)
                  for d in (False, True)}
         return {key: e for key, (e, _) in built.items()}, {key: c for key, (_, c) in built.items()}
 
@@ -409,6 +410,11 @@ class DeRhamSequence():
             view.geometry, view.operators = view._base.geometry, stale(view)
 
     @property
+    def forms(self):
+        """The k-form bases ``(basis_0, basis_1, basis_2, basis_3)``, indexed by ``k``."""
+        return (self.basis_0, self.basis_1, self.basis_2, self.basis_3)
+
+    @property
     def odd(self):
         """The sequence reduced to the fields odd under the stellarator rotation (``B``, ``A``, ``J``, ``E``, ``H``)."""
         return self.parity_view(-1)
@@ -491,10 +497,8 @@ class DeRhamSequence():
         on the others. With ``axis`` given, the table of that axis is replaced by its derivative along the axis,
         taken from ``d_tables = (derivatives of the splines, derivatives of the derivative splines)`` of that axis,
         so that the tables evaluate the derivative of each component along ``axis``."""
-        form = (self.basis_0, self.basis_1, self.basis_2, self.basis_3)[k]
         out = []
-        for c in range(len(form.shape)):
-            deriv = form.derivative_axes(c)
+        for c, deriv in enumerate(DERIV_AXES[k]):
             tables = [(self.d_basis_jk if a in deriv else self.basis_jk)[a] for a in range(3)]
             if axis is not None:
                 tables[axis] = d_tables[axis in deriv]

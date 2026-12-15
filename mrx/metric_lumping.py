@@ -313,11 +313,9 @@ def _angular_profile(seq, k, c, R, terms, zeta, D, r0, a0):
 def _kron_mass_model_1d(seq, k):
     """The unweighted 1-D masses ``(A_r, A_t, A_z)`` per component of the model
     ``M_k ~ Lam (A_r (x) A_t (x) A_z) Lam`` of the mass atom."""
-    form = getattr(seq, f"basis_{k}")
     primal, deriv, quad_w = _axis_bases(seq)
     mass_1d = []
-    for c in range(len(form.shape)):
-        deriv_axes = form.derivative_axes(c)
+    for deriv_axes in DERIV_AXES[k]:
         m1 = [_assemble_weighted_1d_mass(deriv[a] if a in deriv_axes else primal[a], quad_w[a])
               for a in range(3)]
         m1[2] = mirror_zeta_1d(seq, m1[2], 2 in deriv_axes)
@@ -380,7 +378,7 @@ def _tensor_blocks(seq, k):
     and ``R`` is the knot insertion of its ``m`` theta functions into the raw ones
     (the identity on a uniform space, which has one block per component).
     """
-    form = getattr(seq, f"basis_{k}")
+    form = seq.forms[k]
     p = form.Lambda[1].p
     core = np.asarray(seq.core_rows(k))
     blocks = []

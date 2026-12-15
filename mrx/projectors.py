@@ -243,7 +243,7 @@ def _axis_projections(form, xi, theta, counts):
     for dirichlet in (False, True):
         groups = list(axis)
         for c, a, _, derivative, first, nz in ring_layout(form, dirichlet, counts, 1):
-            if a != 1 or 0 not in form.derivative_axes(c):
+            if a != 1 or 0 not in DERIV_AXES[form.k][c]:
                 continue
             # the part of ring 0 the axis functions carry: none with derivative splines in theta
             kept = np.zeros((m, m)) if derivative else span
@@ -323,8 +323,8 @@ def _axis_commuting(form, order, theta, counts):
         nz = form.shape[comps[0][0]][2]
         cols, blocks = [], []
         for c, sign in comps:
-            rho = sign * _theta_projection(theta, m, 1 in form.derivative_axes(c))
-            for a in range(K) if 0 in form.derivative_axes(c) else range(K + 1):
+            rho = sign * _theta_projection(theta, m, 1 in DERIV_AXES[form.k][c])
+            for a in range(K) if 0 in DERIV_AXES[form.k][c] else range(K + 1):
                 cols.append(_ring(form, c, a))
                 blocks.append(rho)
         cols, rho_in = np.concatenate(cols), block_diag(*blocks)
@@ -334,7 +334,7 @@ def _axis_commuting(form, order, theta, counts):
         if degree > 0:
             # the block's first component has radial derivative splines, its ring K is the first of the bulk
             c, sign = comps[0]
-            rho = _theta_projection(theta, m, 1 in form.derivative_axes(c))
+            rho = _theta_projection(theta, m, 1 in DERIV_AXES[form.k][c])
             coupling.append((c, np.concatenate([_ring(form, c, K), cols]), np.hstack([rho, sign * L[degree] @ rho_in])))
 
     built = {}
@@ -360,7 +360,7 @@ def ring_projections(seq):
     counts = seq.theta_counts
     theta = seq.basis_0.Lambda[1]
     built = {}
-    for k, form in enumerate((seq.basis_0, seq.basis_1, seq.basis_2, seq.basis_3)):
+    for k, form in enumerate(seq.forms):
         c_jump, c_partner, sign = _JUMP_PARTNER.get(k, (None, None, 0.0))
         K = seq.axis_order
         m0 = theta.n if counts is None else counts[K + 1]
@@ -371,7 +371,7 @@ def ring_projections(seq):
             records = () if counts is None else ring_layout(form, dirichlet, counts, K)
             for c, a, m, derivative, first, nz in records:
                 m_in = counts[a] if c == c_jump else m
-                if (m == theta.n and m_in == m) or (a == K and 0 in form.derivative_axes(c)):
+                if (m == theta.n and m_in == m) or (a == K and 0 in DERIV_AXES[form.k][c]):
                     continue
                 rows = first + np.arange(m)[:, None] * nz + np.arange(nz)[None, :]
                 cols = (_ring(form, c, a) if m_in == m else

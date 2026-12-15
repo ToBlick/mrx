@@ -48,25 +48,16 @@ def is_uniform_periodic(basis) -> bool:
 COMPONENT_SIGNS = (1.0, -1.0, -1.0)
 
 
-def _component_axis_bases(form, k, c):
-    """The three 1-D bases of component ``c`` of the k-form ``form``."""
-    if k in (0, 3):
-        return [form.Lambda[a] for a in range(3)] if k == 0 else [form.dLambda[a] for a in range(3)]
-    bases = [form.Lambda[a] for a in range(3)] if k == 1 else [form.dLambda[a] for a in range(3)]
-    bases[c] = form.dLambda[c] if k == 1 else form.Lambda[c]
-    return bases
-
-
 def reflection_plan(seq, k):
     """The reflection of the raw k-form coefficients of ``seq``, as a tuple with one entry
     ``(theta permutation, zeta permutation, sign, shape)`` per component. The tuple is hashable
     and is passed to :func:`reflect` as a static argument. Raises ``ValueError`` when an angular
     basis is not uniform periodic."""
-    form = (seq.basis_0, seq.basis_1, seq.basis_2, seq.basis_3)[k]
+    form = seq.forms[k]
     n_comp = 3 if k in (1, 2) else 1
     plan = []
     for c in range(n_comp):
-        bases = _component_axis_bases(form, k, c)
+        bases = form.bases[c].bases
         for axis in (1, 2):
             if not is_uniform_periodic(bases[axis]):
                 raise ValueError("the reflection is an index permutation only on uniform "
@@ -190,7 +181,7 @@ def _free_reflection(seq, k, dirichlet, e):
     # a ring's theta functions on its own count reflect like the raw ones: the knot insertion commutes with
     # the reflection (its subdivision mask is symmetric), so bulk row (c, a, g, l) maps to (c, a, g', l')
     perm, sign = raw_reflection(seq.reflection_plan[k])
-    form = (seq.basis_0, seq.basis_1, seq.basis_2, seq.basis_3)[k]
+    form = seq.forms[k]
     p = form.Lambda[1].p
     n_free = e.forward_shape[0]
     core = np.asarray(seq.core[(k, dirichlet)])

@@ -25,7 +25,7 @@ of unit integral. `evaluate_local(x)` returns the `p + 1` nonzero values at
 **k-forms** (`mrx/differential_forms.py`). `DifferentialForm(k, ns, ps, types)`
 holds the three 1-D bases `Lambda[a]` and their derivative bases `dLambda[a]`. A
 basis function of `V^k` is a product of one 1-D function per axis,
-differentiated on the axes the degree prescribes (`derivative_axes(c)`):
+differentiated on the axes the degree prescribes (`DERIV_AXES[k][c]`):
 
 | k | components | axis bases per component |
 |---|---|---|

@@ -62,7 +62,7 @@ def _plan(tables_r, tables_c, shapes_r, shapes_c, scalar_weight=False):
 def _padded_tables(seq, k):
     """The zero-padded 1-D tables of the k-forms and the coefficient grid shape of each component."""
     info = seq._form_comp_info(k)
-    shapes = tuple(tuple(int(n) for n in s) for s in getattr(seq, f"basis_{k}").shape)
+    shapes = tuple(tuple(int(n) for n in s) for s in seq.forms[k].shape)
     tables = []
     for a in range(3):
         n_max = max(s[a] for s in shapes)

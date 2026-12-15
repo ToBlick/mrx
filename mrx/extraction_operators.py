@@ -36,6 +36,7 @@ import scipy.sparse as sp
 from scipy.interpolate import BSpline
 
 import mrx.double_single as ds
+from mrx.differential_forms import DERIV_AXES
 from mrx.precision import PAIRS, to_working
 
 
@@ -410,8 +411,8 @@ def ring_layout(form, dirichlet, counts, order):
     first = _core_size(form, order)
     records = []
     for c, shape in enumerate(form.shape):
-        derivative_r = 0 in form.derivative_axes(c)
-        derivative_t = 1 in form.derivative_axes(c)
+        derivative_r = 0 in DERIV_AXES[form.k][c]
+        derivative_t = 1 in DERIV_AXES[form.k][c]
         rings = range(order, form.dr) if derivative_r else range(order + 1, form.nr - o)
         for a in rings:
             m = int(counts[a + 1] if derivative_r else counts[a])
@@ -453,7 +454,7 @@ def axis_blocks(form, order, m0):
     vectors = _core_vectors(np.asarray(form.Lambda[0].T), p, order, m0)
     out = []
     for degree, comps in _CORE_BLOCKS[form.k]:
-        lift = [prolongation(m0, form.shape[c][1], p, 1 in form.derivative_axes(c)) for c, _ in comps]
+        lift = [prolongation(m0, form.shape[c][1], p, 1 in DERIV_AXES[form.k][c]) for c, _ in comps]
         functions = [[sign * (grid @ R.T) for (_, sign), R, grid in zip(comps, lift, v)]
                      for group in vectors[degree] for v in group]
         out.append((comps, functions, form.shape[comps[0][0]][2]))
