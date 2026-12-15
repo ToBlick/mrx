@@ -33,7 +33,7 @@ from mrx.derham_sequence import DeRhamSequence
 from mrx.precision import DTYPE, inner, lift
 from mrx.relaxation.merit import STALL_FACTOR, merit, stalled
 from mrx.relaxation.newton import (NEWTON_MASS_SOLVE_TOL, NEWTON_MAXITER, NEWTON_PENALTY, NEWTON_TOL,
-                                   newton_direction, target_direction, target_rows)
+                                   target_direction, target_rows)
 from mrx.relaxation.physics import (compute_divergence_norm, compute_helicity, current, electric_field,
                                    induction_field, resistive_step)
 from mrx.relaxation.shells import Shells
@@ -158,8 +158,8 @@ class TimeStepper(eqx.Module):
     With ``newton=True`` the velocity ``u`` is the Gauss-Newton direction ``curl a + c h``
     (:func:`mrx.relaxation.newton.target_direction`), with ``c`` the amplitude of the harmonic flow, controlled by
     ``newton_penalty``, ``newton_tol``, ``newton_maxiter`` and ``newton_mass_solve_tol``, the tolerance of the mass
-    solves inside its operator. With stellarator symmetry the flows hold no ``h`` and the direction is
-    :func:`mrx.relaxation.newton.newton_direction`, ``curl a`` alone.
+    solves inside its operator. With stellarator symmetry the flows hold no ``h`` and the direction is ``curl a``
+    alone.
     Otherwise ``u`` is the smoothed force ``(M_2 + mu L_2)^-1 M_2 F`` with ``mu = SMOOTHING_C h_r^2``, where ``M_2`` is the
     2-form mass matrix and ``L_2`` the 2-form Laplacian. The step length ``dt`` minimises the energy along the increment
     ``curl Pi_1(u x H_n)``, for Newton at most 1, the full Newton step. The field is carried for that time by
@@ -273,12 +273,20 @@ class TimeStepper(eqx.Module):
         harmonic = self.harmonic_flows
         J, JxB_dual = self._lorentz(B, w.J)
         F, MF, a_F = self._force(JxB_dual, w.a_F)
-        if self.newton and (harmonic is not None or self.shells is not None or self.slips is not None):
-            # along the shells the gradient part of the load counts: the slope is <J x H, u> plus the targets' work
-            # c . g_p and d . g, less the energy's own rate (B, T d) along the slips, not <F, u>
+        if self.newton:
+            # the Newton system sees the force through curl^T, which annihilates its gradient part exactly, and
+            # through the harmonic rows, so it takes the unprojected load
             u, a, newton_it, c_h, c, d, dB_slip, rows = target_direction(
                 seq, B, JxB_dual, w.a, harmonic, self.shells, self.slips, self.newton_penalty, self.newton_tol,
                 self.newton_maxiter, self.newton_mass_solve_tol)
+        else:
+            u, a, newton_it = self._smooth(F, a_F), a_F, jnp.int32(0)    # u the smoothed force
+        Mu = even.M[2] @ u
+        if self.shells is None and self.slips is None:
+            slope = F @ Mu
+        else:
+            # along the shells the gradient part of the load counts: the slope is <J x H, u> plus the targets' work
+            # c . g_p and d . g, less the energy's own rate (B, T d) along the slips, not <F, u>
             if self.shells is not None:
                 work = c @ self.shells.g_p
             if self.slips is not None:
@@ -286,17 +294,6 @@ class TimeStepper(eqx.Module):
             slope = u @ JxB_dual + work
             if self.slips is not None:
                 slope = slope - dB_slip @ (odd.M[2] @ B)
-        elif self.newton:
-            # the Newton system and dt* see the force only through curl^T, which annihilates the gradient part
-            # exactly, and the force has no harmonic part, so they take the unprojected load. F is formed for the
-            # residual only.
-            u, a, newton_it, rows = newton_direction(seq, B, JxB_dual, w.a, self.newton_penalty, self.newton_tol,
-                                                     self.newton_maxiter, self.newton_mass_solve_tol)
-        else:
-            u, a, newton_it = self._smooth(F, a_F), a_F, jnp.int32(0)    # u the smoothed force
-        Mu = even.M[2] @ u
-        if self.shells is None and self.slips is None:
-            slope = F @ Mu
         u_jk = even.evaluate_at_quadrature(u, 2)
         cfl_max = jnp.max(jnp.abs(u_jk) * self.cfl_weights)
         F_h = c_h_norm = 0.0

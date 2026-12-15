@@ -114,9 +114,9 @@ part of the force exactly (`G_2 G_1 = 0`), and `h^T load(J x H)` is the
 harmonic part of the force, the derivative of the energy along `h`. The force
 `F` and the residual hold that part too. With stellarator symmetry `h` is odd
 and the force even, so the harmonic part vanishes. The even flows of a
-half-period sequence hold no `h`, and the step is `newton_direction`, the
-first row alone. Without the symmetry the step is `target_direction` with the
-harmonic border, and the trace records the norm of the force's harmonic part
+half-period sequence hold no `h`, and the step (`target_direction`) is the
+first row alone. Without the symmetry it has the harmonic border, and the
+trace records the norm of the force's harmonic part
 (`F_h`) and of the harmonic displacement of each step (`c_h`). The system is
 solved by MINRES, preconditioned by the spline atom on `a` and by
 `1 / (h^T H h)` on `c`, warm-started from the previous potential, until the

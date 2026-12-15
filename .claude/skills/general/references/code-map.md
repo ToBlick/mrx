@@ -89,7 +89,7 @@ conversions `lift`, `to_working`, `low`. A solve returns its accumulated solutio
 - `loop.py`: `TimeStepper` (eqx.Module), `relaxation_step`, `State` (`B_n`, `warm`, `best`),
   `initial_state`, `relax(...)` = THE loop (compiled chunks via `lax.scan`, sampler per chunk),
   `write_checkpoint` / `read_checkpoint` / `read_field` / `checkpoint_attrs`. Constants `CFL`, `SMOOTHING_C`.
-- `newton.py`: `second_variation`, `newton_direction`, `spline_preconditioner`, the defaults `NEWTON_PENALTY`,
+- `newton.py`: `second_variation`, `target_direction`, `spline_preconditioner`, the defaults `NEWTON_PENALTY`,
   `NEWTON_TOL`, `NEWTON_MAXITER`, `NEWTON_MASS_SOLVE_TOL`.
 - `seeding.py`: `energy_seed`, `parallel_seed`, `resonances`. No resonance in the iota range: warns and returns the
   field unseeded.

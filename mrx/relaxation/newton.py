@@ -13,17 +13,16 @@ At an equilibrium ``H`` is minus the ideal-MHD force operator at zero pressure.
 
 * :func:`second_variation` returns the map ``u -> H u``, optionally with a penalty on flows along the field, or
   its Gauss-Newton part without the two terms in the current ``J``.
-* :func:`newton_direction` computes one Gauss-Newton step. It writes ``u = curl a``, so that ``u`` is exactly
+* :func:`target_direction` computes one Gauss-Newton step. It writes ``u = curl a``, so that ``u`` is exactly
   divergence-free, and solves ``curl^T H curl a = curl^T M_2 F`` with the Gauss-Newton part of ``H`` for the
   potential ``a`` by Newton-MR, a MINRES solve that keeps and reorthogonalises its Lanczos vectors. The
   preconditioner is :func:`spline_preconditioner`. The two mass solves of every Hessian apply run to a
-  tolerance inside the operator, which MINRES tolerates once they are accurate enough.
-* :func:`target_direction` is :func:`newton_direction` with further unknowns: the amplitude of the harmonic flow
-  ``h`` of the domain, the volumes of the flux shells, for a prescribed pressure (:mod:`mrx.relaxation.shells`), and
-  the poloidal flux slips between the flux surfaces, for a prescribed current (:class:`mrx.relaxation.twist.Slips`).
-  The curls do not reach ``h``, a divergence-free flow tangent to the wall, and only ``u = curl a + c h`` spans every
-  incompressible flow. With stellarator symmetry ``h`` is odd and the force even, so the force has no harmonic part
-  and the parity view of the flows holds no ``h``.
+  tolerance inside the operator, which MINRES tolerates once they are accurate enough. Further unknowns border the
+  system: the amplitude of the harmonic flow ``h`` of the domain, the volumes of the flux shells, for a prescribed
+  pressure (:mod:`mrx.relaxation.shells`), and the poloidal flux slips between the flux surfaces, for a prescribed
+  current (:class:`mrx.relaxation.twist.Slips`). The curls do not reach ``h``, a divergence-free flow tangent to the
+  wall, and only ``u = curl a + c h`` spans every incompressible flow. With stellarator symmetry ``h`` is odd and the
+  force even, so the force has no harmonic part and the parity view of the flows holds no ``h``.
 * :func:`target_rows` is the norm of the right-hand side of that system in its preconditioner, by block, without a
   solve: the merit of the state (:mod:`mrx.relaxation.merit`).
 
@@ -300,47 +299,22 @@ def second_variation(seq, B, J=None, penalty=None, mass_tol=None):
     return apply
 
 
-def newton_direction(seq, B, load, a_guess, kappa=NEWTON_PENALTY, tol=NEWTON_TOL, maxiter=NEWTON_MAXITER,
-                     mass_tol=NEWTON_MASS_SOLVE_TOL):
-    """The Gauss-Newton direction at ``B`` among the curls. Returns ``(u, a, info, rows)`` with ``u = curl a`` and
-    ``rows`` the squared norm of the right-hand side in the preconditioner, ``dict(F=...)`` (:func:`target_rows`).
-
-    It is the step of a domain whose flows hold no harmonic field, the even flows of a stellarator-symmetric
-    sequence. Otherwise :func:`target_direction` adds the harmonic flow.
-    ``load`` is the Lorentz force ``J x H`` as a dual 2-form. It need not be projected: the right-hand side
-    ``curl^T load`` is blind to its gradient and harmonic parts. ``a_guess`` is the warm start for the potential
-    ``a`` (pass the previous step's ``a``) and ``kappa`` the weight of the parallel-flow penalty. The operator is
-    the Gauss-Newton part of the Hessian (:func:`second_variation` without ``J``) with its mass solves to
-    ``mass_tol``. The solve (:func:`newton_mr`) stops when its residual, in the norm of the preconditioner, is
-    below ``tol`` times the right-hand side or after ``maxiter`` MINRES iterations. ``info`` is the number of MINRES
-    iterations, positive when ``tol`` was met and negative when not.
-    """
-    even = seq.even                           # a and u = curl a live in the even parity view
-    # Both parity views are taken from a full sequence. From a view the other one is reached through its static
-    # base, and its geometry would be compiled in as a constant that a later set_geometry_from_map does not reach.
-    profiles = atom_profiles(seq, B)
-    penalty = parallel_penalty_profile(profiles, kappa)
-    curl, curl_t, A = _newton_system(seq, B, penalty, mass_tol)
-    atom = spline_preconditioner(seq, profiles, penalty)
-    rhs = curl_t(load)
-
-    def P(x):
-        return atom(even, x)
-
-    def norm(r):
-        return jnp.sqrt(r @ P(r))
-    a, info = newton_mr(A, P, rhs, a_guess, tol, maxiter, norm)
-    return curl(a), a, jnp.asarray(info, dtype=jnp.int32), dict(F=rhs @ P(rhs))
-
-
 def target_direction(seq, B, load, a_guess, harmonic=None, shells=None, slips=None, kappa=NEWTON_PENALTY,
                      tol=NEWTON_TOL, maxiter=NEWTON_MAXITER, mass_tol=NEWTON_MASS_SOLVE_TOL):
-    """The Gauss-Newton direction with scalar borders: the amplitudes of the harmonic flows ``harmonic``, the shell
-    volumes (:mod:`mrx.relaxation.shells`) and the poloidal flux slips (:class:`mrx.relaxation.twist.Slips`). Returns
-    ``(u, a, info, c_h, c, d, dB_slip, rows)``: the velocity ``u = curl a + h^T c_h + W c``, the field change of the
-    slips ``dB_slip = T d``, so that the step's field change is ``curl Pi_1(u x H) + T d``, the coefficients ``c_h``,
-    ``c`` and ``d`` (``None`` for what is not given) and the blocks of the right-hand side's squared norm in the
-    preconditioner (:func:`target_rows`).
+    """The Gauss-Newton direction at ``B`` among the curls, with scalar borders: the amplitudes of the harmonic flows
+    ``harmonic``, the shell volumes (:mod:`mrx.relaxation.shells`) and the poloidal flux slips
+    (:class:`mrx.relaxation.twist.Slips`). Returns ``(u, a, info, c_h, c, d, dB_slip, rows)``: the velocity
+    ``u = curl a + h^T c_h + W c``, the field change of the slips ``dB_slip = T d``, so that the step's field change
+    is ``curl Pi_1(u x H) + T d``, the coefficients ``c_h``, ``c`` and ``d`` (``None`` for what is not given) and the
+    blocks of the right-hand side's squared norm in the preconditioner (:func:`target_rows`). Without borders it is
+    the step among the curls alone, that of the even flows of a stellarator-symmetric sequence, which hold no
+    harmonic field.
+
+    ``load`` is the Lorentz force ``J x H`` as a dual 2-form, ``a_guess`` the warm start of the potential ``a`` (the
+    previous step's ``a``) and ``kappa`` the weight of the parallel-flow penalty. The solve (:func:`newton_mr`) stops
+    when its residual, in the norm of the preconditioner, is below ``tol`` times the right-hand side or after
+    ``maxiter`` MINRES iterations, with the mass solves of the operator to ``mass_tol``. ``info`` is the number of
+    MINRES iterations, positive when ``tol`` was met and negative when not.
 
     ``harmonic`` holds the harmonic 2-forms ``h`` of the flows as rows (``seq.even.nullspace(2)``), the one of a solid
     torus without stellarator symmetry. With the symmetry the even flows hold none and the force has no harmonic part.
@@ -429,7 +403,9 @@ def _target_system(seq, B, load, a_guess, harmonic, shells, slips, kappa, mass_t
     blocks of the right-hand side ``rhs``, the map ``velocity`` of the unknowns,
     the slips' field change ``T``, the names and sizes of the blocks, the inverses ``dinv`` of the scalar blocks and
     the spline ``atom``."""
-    even = seq.even
+    # Both parity views are taken from a full sequence. From a view the other one is reached through its static
+    # base, and its geometry would be compiled in as a constant that a later set_geometry_from_map does not reach.
+    even = seq.even                           # a and u = curl a live in the even parity view
     n_a = a_guess.size
     profiles = atom_profiles(seq, B)
     penalty = parallel_penalty_profile(profiles, kappa)
@@ -489,23 +465,6 @@ def _target_system(seq, B, load, a_guess, harmonic, shells, slips, kappa, mass_t
                             if on is not None]
     return dict(A=A, P=P, rhs=rhs, velocity=velocity, T=T if slips is not None else None, n_a=n_a,
                 n_h=n_h, n_c=n_c, blocks=names, dinv=blocks, atom=atom)
-
-
-def _newton_system(seq, B, penalty, mass_tol):
-    """The maps ``curl``, ``curl^T`` and ``a -> curl^T H curl a`` of the Gauss-Newton system on the even view of the
-    full sequence ``seq``."""
-    Hs = second_variation(seq, B, None, penalty, mass_tol)
-    even = seq.even
-
-    def curl(a):
-        return even.G[1] @ a
-
-    def curl_t(y):
-        return even.G[1].T @ y
-
-    def A(a):
-        return curl_t(Hs(curl(a)))
-    return curl, curl_t, A
 
 
 def newton_mr(A, P, b, x0, tol, maxiter, norm):
