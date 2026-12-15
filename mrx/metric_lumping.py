@@ -395,10 +395,10 @@ def _dense_symmetric_inverse(block, name):
 
 def _tensor_blocks(seq, k):
     """Split the degrees of freedom into the axis rows (``core``) and the tensor-product blocks away
-    from the axis, one per vector component and theta count, as ``(c, rows, vals, (r0, nr), shape, R)``.
+    from the axis, one per vector component and theta count, as ``(c, rows, (r0, nr), shape, R)``.
 
-    ``rows`` and ``vals`` map the block's radial slab ``[r0, r0 + nr)`` of shape ``(nr, m, n_z)`` to the
-    degrees of freedom, and ``R`` is the knot insertion of its ``m`` theta functions into the raw ones
+    ``rows`` are the degrees of freedom of the block's radial slab ``[r0, r0 + nr)`` of shape ``(nr, m, n_z)``,
+    and ``R`` is the knot insertion of its ``m`` theta functions into the raw ones
     (the identity on a uniform space, which has one block per component).
     """
     form = getattr(seq, f"basis_{k}")
@@ -406,14 +406,14 @@ def _tensor_blocks(seq, k):
     core = np.asarray(seq.core_rows(k))
     blocks = []
     for c, a, m, derivative, first, nz in ring_layout(form, seq.dirichlet, seq.theta_counts, seq.axis_order):
-        if blocks and blocks[-1][0] == c and blocks[-1][4][1] == m:
-            _, _, _, (r0, nr), _, R = blocks.pop()
+        if blocks and blocks[-1][0] == c and blocks[-1][3][1] == m:
+            _, _, (r0, nr), _, R = blocks.pop()
         else:
             r0, nr, R = a, 0, prolongation(m, form.shape[c][1], p, derivative)
             first0 = first
         nr += 1
         rows = first0 + np.arange(nr * m * nz)
-        blocks.append((c, rows, np.ones(rows.size), (r0, nr), (nr, m, nz), R))
+        blocks.append((c, rows, (r0, nr), (nr, m, nz), R))
     return core, blocks
 
 
@@ -439,7 +439,7 @@ def _strip_rings(seq, k, raw_blocks):
     ring of the component's next theta level. The outermost block of a component has none, so a uniform space has
     none at all."""
     out = []
-    for b, (c, _, _, (_, nr), _, _) in enumerate(raw_blocks):
+    for b, (c, _, (_, nr), _, _) in enumerate(raw_blocks):
         last = b + 1 == len(raw_blocks) or raw_blocks[b + 1][0] != c
         out.append(0 if last else min(_radial_bandwidth(seq, k, c), nr))
     return out
@@ -467,7 +467,7 @@ def _band_factors(seq, k, c, members, raw_blocks, a0, n_rings):
     n_cell = knots.size - 1
     cell = np.clip(np.searchsorted(knots, np.asarray(seq.quad.x_x), side="right") - 1, 0, n_cell - 1)
     support = np.asarray(table) != 0
-    lo = [0] + [int(cell[support[raw_blocks[b][3][0]]].min()) for b in members[1:]] + [n_cell]
+    lo = [0] + [int(cell[support[raw_blocks[b][2][0]]].min()) for b in members[1:]] + [n_cell]
     bands = [(cell >= lo[i]) & (cell < lo[i + 1]) for i in range(len(members))]
     averaged = [band & (cell >= 1) for band in bands]
     for i in reversed(range(len(members) - 1)):
@@ -702,7 +702,7 @@ def _rows_table(rows, cols, vals, n_rows):
 
 
 def _batch(specs, core, core_inv, n_full, X=None, strips=None):
-    """The :class:`_Batched` of the blocks ``specs`` (dicts with ``rows``, ``vals``, ``shape``, ``pre``, ``post``,
+    """The :class:`_Batched` of the blocks ``specs`` (dicts with ``rows``, ``shape``, ``pre``, ``post``,
     ``left`` and, for the Laplacian, ``right`` and ``lam``) and the axis rows ``core`` with their dense inverse,
     on a space of ``n_full`` entries, with the strip elimination ``strips``. With ``X`` (a reduced view's
     expansion, full <- reduced) the apply acts on the reduced vectors as ``X^T P X``."""
@@ -731,9 +731,9 @@ def _batch(specs, core, core_inv, n_full, X=None, strips=None):
         shape = s["shape"]
         n = shape[0] * shape[1] * shape[2]
         padded = np.ravel_multi_index(np.unravel_index(np.arange(n), shape), N)
-        rows, vals = np.asarray(s["rows"]), np.asarray(s["vals"], dtype=np.float64)
+        rows = np.asarray(s["rows"])
         in_idx[b, padded] = x_cols[rows]
-        in_w[b, padded] = x_vals[rows] * vals[:, None]
+        in_w[b, padded] = x_vals[rows]
         sl = (b, slice(0, shape[0]), slice(0, shape[1]), slice(0, shape[2]))
         pre[sl] = np.broadcast_to(np.asarray(s["pre"], dtype=np.float64), shape)
         post[sl] = np.broadcast_to(np.asarray(s["post"], dtype=np.float64), shape)
@@ -744,7 +744,7 @@ def _batch(specs, core, core_inv, n_full, X=None, strips=None):
                 right[a][b] = np.eye(N[a])
                 right[a][b, :shape[a], :shape[a]] = np.asarray(s["right"][a], dtype=np.float64)
                 lam[a][b, :shape[a]] = np.asarray(s["lam"][a], dtype=np.float64)
-        source[rows] = np.stack([b * n_tot + padded, vals], axis=1)
+        source[rows] = np.stack([b * n_tot + padded, np.ones(rows.size)], axis=1)
     source[core] = np.stack([nb * n_tot + np.arange(core.size), np.ones(core.size)], axis=1)
     o_cols, o_vals = _rows_table(*out_rows, n_out)
 
@@ -809,7 +809,7 @@ class _Atom:
     def _install(self, core, specs, core_inv, comps):
         # device arrays, not NumPy: NumPy attributes are static and a new geometry would recompile
         self._core = jnp.asarray(core)
-        self._specs = [dict(s, rows=jnp.asarray(s["rows"]), vals=jnp.asarray(s["vals"])) for s in specs]
+        self._specs = [dict(s, rows=jnp.asarray(s["rows"])) for s in specs]
         payload = _batch(self._specs, core, core_inv, self._n)
         if comps:
             payload = eqx.tree_at(lambda q: q.strips, payload, _build_strips(payload, specs, comps),
@@ -846,8 +846,8 @@ class MetricLumpingLaplacian(_Atom):
         n_strip = _strip_rings(seq, k, raw_blocks)
         specs, strong, comps = [], [], []
         for c, members in _by_component(raw_blocks):
-            a0 = raw_blocks[members[0]][3][0]
-            n_rings = sum(raw_blocks[b][3][1] for b in members)
+            a0 = raw_blocks[members[0]][2][0]
+            n_rings = sum(raw_blocks[b][2][1] for b in members)
             masses, stiffs = component_factors(seq, k, c, (a0, n_rings))
             mr_full, kr_full = masses[0], stiffs[0]
             if len(members) > 1:
@@ -862,7 +862,7 @@ class MetricLumpingLaplacian(_Atom):
                      + [(np.asarray(cz * m), mt, 1) for m, cz in zip(mrs, czs)])
             blocks = []
             for b, kt, cz in zip(members, kts, czs):
-                _, rows, vals, (r0, nr), shape, R = raw_blocks[b]
+                _, rows, (r0, nr), shape, R = raw_blocks[b]
                 cut = slice(r0 - a0, r0 - a0 + nr)
                 mr, kr = mr_full[cut, cut], kr_full[cut, cut]
                 # the theta factors of a graded ring: the Galerkin matrices of its coarse functions
@@ -876,7 +876,7 @@ class MetricLumpingLaplacian(_Atom):
                 ni = nr - n_strip[b]
                 vi, li = (vr, lr) if ni == nr else (_simultaneous_diagonalize_pair(mr[:ni, :ni], kr[:ni, :ni])
                                                     if ni else (jnp.zeros((0, 0)), jnp.zeros(0)))
-                specs.append(dict(rows=rows, vals=vals, shape=shape, pre=dscale, post=dscale,
+                specs.append(dict(rows=rows, shape=shape, pre=dscale, post=dscale,
                                   left=(vr.T, vt.T, vz.T), right=(vr, vt, vz), lam=(lr, lt, cz * lz),
                                   interior=(vi.T, vi, li)))
                 # the strong half S_k: the Kronecker terms of the primal axes
@@ -924,7 +924,7 @@ class MetricLumpingMass(_Atom):
         for c, members in _by_component(raw_blocks):
             blocks = []
             for b in members:
-                _, rows, vals, (r0, nr), shape, R = raw_blocks[b]
+                _, rows, (r0, nr), shape, R = raw_blocks[b]
                 m = [mass_1d[c][0][r0:r0 + nr, r0:r0 + nr], R.T @ mass_1d[c][1] @ R, mass_1d[c][2]]
                 # Lam: the model has exactly the diagonal of M_k
                 kron_diag = jnp.einsum('i,j,l->ijl', *(jnp.diag(f) for f in m))
@@ -932,7 +932,7 @@ class MetricLumpingMass(_Atom):
                 left = tuple(jnp.linalg.inv(f) for f in m)
                 ni = nr - n_strip[b]
                 interior = left[0] if ni == nr else jnp.linalg.inv(m[0][:ni, :ni]) if ni else jnp.zeros((0, 0))
-                specs.append(dict(rows=rows, vals=vals, shape=shape, pre=1.0 / lam, post=1.0 / lam, left=left,
+                specs.append(dict(rows=rows, shape=shape, pre=1.0 / lam, post=1.0 / lam, left=left,
                                   interior=(interior, None, None)))
                 blocks.append((b, r0, nr, n_strip[b], np.asarray(R)))
             if any(n_strip[b] for b in members):
