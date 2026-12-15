@@ -43,7 +43,7 @@ import jax.numpy as jnp
 from mrx.differential_forms import DERIV_AXES
 from mrx.extraction_operators import prolongation, ring_layout
 from mrx.incidence import diff_1d
-from mrx.mass import build_mass_diagonal
+from mrx.mass import build_mass_diagonal, mass_weight
 from mrx.precision import LOW_DTYPE, eps, lift, sqrt_eps, to_precond, to_working
 from mrx.pytree import register_arrays
 from mrx.symmetry import mirror_component, mirror_zeta_1d
@@ -192,7 +192,7 @@ def _face_term(seq, k, c, window):
     def fm(field):
         return jnp.einsum('rs,r,s->', field[-1], wy, wz) / norm
 
-    m_k = {0: jac, 1: ginv[c] * jac, 2: met[c] / jac, 3: 1.0 / jac}[k]
+    m_k = mass_weight(k, met[c], ginv[c], jac)
     alpha = fm(m_k * jnp.sqrt(ginv[0])) / fm(m_k / jac) * PRODUCTION_BC_SCALE
     dlam = seq.basis_0.dLambda[0]
     # a clamped spline at exactly x = 1 takes the wrong branch: sample just inside the last element

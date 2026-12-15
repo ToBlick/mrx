@@ -88,14 +88,15 @@ def projection_plan(seq, k_row, k_col):
     return _plan(tables_r, tables_c, shapes_r, shapes_c, scalar_weight=True)
 
 
-def _mass_weight(k, metric, metric_inv, jac):
-    """The pointwise weight of ``M_k``, shape ``(n_q, n, n)``: ``J`` for k=0, ``J G^{-1}`` for k=1, ``G / J`` for
-    k=2 and ``1 / J`` for k=3."""
+def mass_weight(k, metric, metric_inv, jac):
+    """The pointwise weight of ``M_k``: ``J`` for k=0, ``J G^{-1}`` for k=1, ``G / J`` for k=2 and ``1 / J`` for
+    k=3. ``jac`` broadcasts against ``metric`` and ``metric_inv``, which may also be single entries of the
+    metric and its inverse."""
     if k == 0:
-        return jac[:, None, None]
+        return jac
     if k == 3:
-        return (1.0 / jac)[:, None, None]
-    return metric_inv * jac[:, None, None] if k == 1 else metric / jac[:, None, None]
+        return 1.0 / jac
+    return metric_inv * jac if k == 1 else metric / jac
 
 
 def attach_weights(seq, geometry):
@@ -113,7 +114,7 @@ def attach_weights(seq, geometry):
     def grid(W):
         return (W * w).reshape(q + W.shape[1:])
 
-    mass_weights = {k: grid(_mass_weight(k, metric, metric_inv, jac)) for k in range(4)}
+    mass_weights = {k: grid(mass_weight(k, metric, metric_inv, jac[:, None, None])) for k in range(4)}
     return eqx.tree_at(lambda g: g.mass_weights, geometry, mass_weights, is_leaf=lambda x: x is None)
 
 
