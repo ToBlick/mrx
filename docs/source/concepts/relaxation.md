@@ -28,8 +28,9 @@ route, the k = 3 Hodge split, which also gives the strong pressure `p`. The rela
 ## 2. The step
 
 `TimeStepper(seq, newton, newton_penalty, newton_tol, newton_maxiter, newton_mass_solve_tol, resistivity,
-resistive_reference)`
-is an `eqx.Module` (`ts.with_reference(B)` sets the reference of the drive). `relaxation_step(state)` carries
+resistive_reference, shells, slips)`
+is an `eqx.Module` (`ts.with_reference(B)` sets the reference of the drive, `ts.with_shells(shells)` and
+`ts.with_slips(slips)` the targets' unknowns of the Newton step). `relaxation_step(state)` carries
 the field along a fixed velocity `u` for a time `dt`, `dB/ds = curl E`, `E = Pi_1(u x H)`, and returns `B_{n+1}`, the warm
 starts of the next step and the step's scalars:
 
