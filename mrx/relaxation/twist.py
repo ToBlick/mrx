@@ -34,7 +34,7 @@ and the slips the only part of a step that changes the transform at fixed toroid
 The step is taken before every chunk of Newton steps. The chunk then runs with the slips of that target
 (:func:`build_slips`), as with any other.
 
-- :func:`build_slips`, :func:`slip_changes` and :func:`current_moments` are the move as Newton
+- :func:`build_slips` and :func:`slip_changes` are the move as Newton
   unknowns, :func:`current_on_label` the moments of a field, :func:`current_target` those of a target and
   :func:`current_error` the current's error against them.
 - :func:`iota_residual` is the weak residual of a target transform on the profile space, :func:`slip_transform`
@@ -133,10 +133,10 @@ def _l2_projection(n_mu, moments):
     return _spline(d, np.linalg.solve((M * w) @ M.T, np.asarray(moments, dtype=np.float64)))
 
 
-def iota_fit(seq, B, s_q, n_mu=None):
+def iota_fit(seq, B, s_q):
     """The transform per full turn of ``B`` as a spline in the label ``s`` (``s_q`` at the quadrature points), with the
     sign of the field's transform: the L2 projection in ``s`` onto the ``n_mu`` derivative splines ``M_j`` of the
-    profile space (of :func:`~mrx.relaxation.shells.profile_cells` of ``seq`` unless given), the space the iota loop
+    profile space (of :func:`~mrx.relaxation.shells.profile_cells` of ``seq``), the space the iota loop
     controls, of the samples ``iota_j = m_j / w_j``. ``m_j`` and ``w_j`` are the poloidal and the toroidal flux of
     ``B`` weighted by ``M_j(s)`` (:func:`transform_moments`), so ``iota_j`` is ``d Psi_pol / d Psi_tor`` over the
     support of ``M_j``. That needs no exact flux label: ``m_j`` alone is a mean of the transform only where ``s`` is
@@ -145,7 +145,7 @@ def iota_fit(seq, B, s_q, n_mu=None):
     moments of the field against functions of the label: no sorting of points, no differentiation of sampled fluxes,
     and one coefficient per spline, no free degree. A ``scipy.interpolate.BSpline`` of degree
     :data:`~mrx.relaxation.shells.PROFILE_DEGREE` ``- 1``, whose ``derivative()`` is ``d iota / ds``."""
-    n_mu = profile_cells(seq) + PROFILE_DEGREE - 1 if n_mu is None else n_mu
+    n_mu = profile_cells(seq) + PROFILE_DEGREE - 1
     m, w = (np.asarray(v, dtype=np.float64) for v in transform_moments(seq, B, s_q, n_mu)(B))
     return _l2_projection(n_mu, m / w)
 
@@ -225,7 +225,7 @@ class Slips(eqx.Module):
     g: jnp.ndarray
     D_inv: jnp.ndarray
 
-    def maps(self, seq):
+    def maps(self):
         """``(move, move_t)``: the map ``d -> T d`` to the field change of the twist ``F = sum_j d_j F_j`` and its
         transpose. MINRES calls the step's operator in float32, the products are taken in the dtype of ``T``."""
         return (lambda d: d.astype(self.T.dtype) @ self.T), (lambda y: self.T @ y.astype(self.T.dtype))
@@ -281,13 +281,6 @@ def _steps(K, dtype):
     return jnp.asarray(np.tril(np.ones((K, K - 1)), -1), dtype=dtype)
 
 
-def current_moments(seq, B, move_t):
-    """``mu_j = -(B, T_j)_M / Z``, the local means ``int M_j(s) mu0 I(s) ds`` of the net toroidal current of ``B``
-    inside the label's surfaces (T m, along ``+zeta``), with ``move_t`` the transpose of the slips' field change
-    (:meth:`Slips.maps`) and ``Z`` the ``zeta`` extent of the integrals."""
-    return -move_t(seq.odd.M[2] @ B) / jnp.sum(seq.quad.w_z)
-
-
 @eqx.filter_jit
 def _slip_parts(seq, B, T_slip):
     M2T = jax.lax.map(lambda t: seq.odd.M[2] @ t, T_slip)
@@ -298,7 +291,7 @@ def _slip_parts(seq, B, T_slip):
 def build_slips(seq, B, T, mu_star):
     """``(slips, mu)``: the :class:`Slips` at the field ``B`` with the label temperature ``T`` and the target moments
     ``mu_star`` (:func:`current_target`, one per slip, on the profile space of ``mu_star.size - 2`` cells), and the
-    moments ``mu`` of ``B`` (:func:`current_moments`). The field changes cost
+    moments ``mu`` of ``B`` (:func:`current_on_label`). The field changes cost
     one mass solve per slip (:func:`slip_changes`). The target's part is ``g = -Z mu_star``."""
     T_slip = slip_changes(seq, _label_of(seq, B, T), int(mu_star.size) + 1)
     mu, D = _slip_parts(seq, B, T_slip)
@@ -406,9 +399,9 @@ def _slip_columns(ts, B, slips):
     ``-Z e_j`` in the slip rows and zero elsewhere."""
     seq = ts.seq
     shells0 = None if ts.shells is None else eqx.tree_at(lambda x: x.g_p, ts.shells, jnp.zeros_like(ts.shells.g_p))
-    TtMB = slips.maps(seq)[1](seq.odd.M[2] @ B)
+    TtMB = slips.maps()[1](seq.odd.M[2] @ B)
     Z = jnp.sum(seq.quad.w_z)
-    zero = jnp.zeros_like(ts._lorentz(B, None)[1])
+    zero = jnp.zeros(seq.even.n(2), B.dtype)
 
     def column(e):
         return _slip_solve(ts, B, zero, shells0, eqx.tree_at(lambda x: x.g, slips, TtMB - Z * e))
@@ -421,11 +414,10 @@ def _outer_step(ts, B, slips, q):
     from mrx.relaxation.merit import merit
     from mrx.relaxation.newton import target_step
     seq = ts.seq
-    _, load = ts._lorentz(B, None)
     shells0 = None if ts.shells is None else eqx.tree_at(lambda x: x.g_p, ts.shells, jnp.zeros_like(ts.shells.g_p))
-    TtMB = slips.maps(seq)[1](seq.odd.M[2] @ B)
+    TtMB = slips.maps()[1](seq.odd.M[2] @ B)
     sl = eqx.tree_at(lambda x: x.g, slips, TtMB - jnp.sum(seq.quad.w_z) * q.astype(slips.g.dtype))
-    _, rows, info = target_step(seq, B, jnp.zeros_like(load), ts.harmonic_flows, shells0, sl, ts.newton_penalty,
+    _, rows, info = target_step(seq, B, jnp.zeros(seq.even.n(2), B.dtype), ts.harmonic_flows, shells0, sl, ts.newton_penalty,
                                 ts.newton_tol, ts.newton_maxiter, ts.newton_mass_solve_tol)
     m, shares = merit(rows, 0.5 * seq.odd.l2_norm_sq(B, 2))
     return m, shares, info
@@ -499,7 +491,7 @@ def iota_newton(seq, B, T, s_q, iota, ts, mu_star, shift=None, C=None):
     if shift is not None:
         # a continuation's target: the transform whose weak residual is ``shift``
         r = r - np.asarray(shift, dtype=np.float64)
-    R = slip_transform(residual, B, slips.maps(seq)[0], L)
+    R = slip_transform(residual, B, slips.maps()[0], L)
     tm, held = {}, C is not None
     infos = []
     if not held:
@@ -520,8 +512,10 @@ def iota_newton(seq, B, T, s_q, iota, ts, mu_star, shift=None, C=None):
 
 @eqx.filter_jit
 def current_on_label(seq, B, T, cells=None):
-    """The moments ``mu`` (:func:`current_moments`) of the field ``B`` on the label of the temperature ``T``, on the
-    profile space of ``cells`` cells (:func:`~mrx.relaxation.shells.profile_cells` of ``seq`` unless given)."""
+    """The moments ``mu_j = -(B, T_j)_M / Z`` of the field ``B`` on the label of the temperature ``T``, the local means
+    ``int M_j(s) mu0 I(s) ds`` of the net toroidal current inside the label's surfaces (T m, along ``+zeta``), on the
+    profile space of ``cells`` cells (:func:`~mrx.relaxation.shells.profile_cells` of ``seq`` unless given). ``T_j``
+    are the field changes of the slips (:func:`slip_changes`) and ``Z`` the ``zeta`` extent of the integrals."""
     cells = profile_cells(seq) if cells is None else cells
     return _slip_parts(seq, B, slip_changes(seq, _label_of(seq, B, T), cells + PROFILE_DEGREE))[0]
 

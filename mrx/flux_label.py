@@ -95,7 +95,13 @@ def flux_label_operator(seq, B_jk, anisotropy=ANISOTROPY):
     return apply
 
 
-def flux_label_preconditioner(seq, B_jk, anisotropy=ANISOTROPY, radial_wavenumber=2.0):
+#: The radial wavenumber ``k_r`` of :func:`flux_label_preconditioner`, a typical radial scale of the error that the
+#: angular Fourier scaling cannot resolve. On the cases measured there 2 was within 10 % of the best value over 0.25 to
+#: 8.
+RADIAL_WAVENUMBER = 2.0
+
+
+def flux_label_preconditioner(seq, B_jk, anisotropy=ANISOTROPY):
     """An approximate inverse of :func:`flux_label_operator`: the k=0 Laplacian preconditioner ``P_L``,
     rescaled per Fourier mode by how much the anisotropy changes the operator, ``W P_L W``.
 
@@ -105,16 +111,14 @@ def flux_label_preconditioner(seq, B_jk, anisotropy=ANISOTROPY, radial_wavenumbe
         lambda(r, m, n) = k^T <K> k / k^T <J G^-1> k,   k = (k_r, m, n),
 
     with ``<.>`` the average over the angles of the layer. Averaging the quadratic forms keeps a mode whose
-    parallel derivative varies over the surface from being taken for resonant. ``k_r`` is the
-    ``radial_wavenumber``, a typical radial scale of the error that the angular Fourier scaling cannot resolve.
-    The radial-angular cross terms are dropped. ``W`` scales by ``lambda^-1/2`` (two FFTs), so the product is
+    parallel derivative varies over the surface from being taken for resonant. ``k_r`` is
+    :data:`RADIAL_WAVENUMBER`. The radial-angular cross terms are dropped. ``W`` scales by ``lambda^-1/2`` (two FFTs), so the product is
     symmetric positive definite and needs no inner solve.
 
     Measured on the li383 VMEC field (float64, tol 1e-8, 2026-09-26): 70-90 iterations at (8,12,12) p=2 for every
     anisotropy from 1e-2 to 1e-6, where ``P_L`` alone needs 80 to 1000. At (16,32,32) p=3 it needs 206 / 313 / 894
     at 1e-2 / 1e-4 / 1e-6, ``P_L`` alone 206 / 1370 / more than 5000. Half of the remaining growth comes from the
-    angles not being straight-field-line angles, where a Fourier mode is not a parallel eigenmode. A
-    ``radial_wavenumber`` of 2 was within 10 % of the best value over 0.25 to 8 in all these cases.
+    angles not being straight-field-line angles, where a Fourier mode is not a parallel eigenmode.
     """
     even = seq.even
     K = _conductivity(seq, jnp.asarray(B_jk), anisotropy)
@@ -134,7 +138,7 @@ def flux_label_preconditioner(seq, B_jk, anisotropy=ANISOTROPY, radial_wavenumbe
     def form(X):
         """``k^T X k`` per DoF layer and mode, ``(s1, s2, s3)``."""
         Xr = [[jnp.interp(r, seq.quad.x_x, X[:, i, j])[:, None, None] for j in range(3)] for i in range(3)]
-        return (Xr[0][0] * radial_wavenumber ** 2 + Xr[1][1] * m ** 2 + 2 * Xr[1][2] * m * n
+        return (Xr[0][0] * RADIAL_WAVENUMBER ** 2 + Xr[1][1] * m ** 2 + 2 * Xr[1][2] * m * n
                 + Xr[2][2] * n ** 2)
 
     scale = 1.0 / jnp.sqrt(form(Kr) / form(Lr))

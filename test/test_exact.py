@@ -21,7 +21,7 @@ from mrx.precision import DTYPE, eps
 from mrx.relaxation.loop import TimeStepper, initial_state, relax
 from mrx.relaxation.merit import MERIT_TOL
 from mrx.relaxation.physics import compute_force, current
-from mrx.relaxation.shells import ERROR_BINS, build_shells, label, pressure_error, profile_cells
+from mrx.relaxation.shells import build_shells, label, pressure_error, profile_cells
 from mrx.relaxation.twist import current_on_label, iota_fit, iota_newton, iota_residual, project_iota_target
 from test.conftest import field_error
 
@@ -92,7 +92,7 @@ def test_projections(eq, seq, b0):
     e_J = float(odd.l2_norm(J_h - J_proj, 1) / odd.l2_norm(J_proj, 1))
     X, _ = _points(seq)
     s_q, _, _ = label(seq, b0, ANISOTROPY)
-    e_p, _ = pressure_error(seq, compute_force(b0, seq)[1], s_q, jnp.asarray(_mu0_p(eq, X)), ERROR_BINS)
+    e_p, _ = pressure_error(seq, compute_force(b0, seq)[1], s_q, jnp.asarray(_mu0_p(eq, X)))
     print(f"\n  B {e_B:.3e}, J {e_J:.3e}, p {e_p:.3e}")
     assert e_B < BANDS["B"] and e_J < BANDS["J"] and e_p < BANDS["p"]
 
@@ -190,7 +190,7 @@ def test_the_exact_targets_are_a_fixed_point(eq, seq, b0):
     B = res.state.B_n
     s_q, _, _ = label(seq, B, ANISOTROPY)
     X, _ = _points(seq)
-    e_p, _ = pressure_error(seq, compute_force(B, seq)[1], s_q, jnp.asarray(_mu0_p(eq, X)), ERROR_BINS)
+    e_p, _ = pressure_error(seq, compute_force(B, seq)[1], s_q, jnp.asarray(_mu0_p(eq, X)))
     r = np.asarray(iota_residual(seq, B, s_q, iota_star, profile_cells(seq) + 2)(B)[0])
     miss = float(np.abs(r).max() / eq.iota(0.0))
     start, end = field_error(eq, seq, b0), field_error(eq, seq, B)

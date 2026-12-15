@@ -463,7 +463,7 @@ def _target_system(seq, B, load, a_guess, harmonic, shells, slips, kappa, mass_t
             return jnp.concatenate(rows(Hs(velocity(z))))
     else:
         change, change_t, parallel = gauss_newton_parts(seq, B, penalty, mass_tol)
-        T, T_t = slips.maps(seq)
+        T, T_t = slips.maps()
         M2 = seq.odd.M[2]
         rhs.append(slips.g - T_t(M2 @ B))
         blocks.append(slips.D_inv)

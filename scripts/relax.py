@@ -134,7 +134,7 @@ def main(cfg, fit=None):
     from mrx.relaxation import mesh_motion
     from mrx.relaxation.mesh_motion import install_checkpoint_map, write_map
     from mrx.relaxation.physics import compute_force, pressure_values, resistive_step
-    from mrx.relaxation.shells import (ERROR_BINS, build_shells, label, load_target, pressure_error, profile_cells,
+    from mrx.relaxation.shells import (build_shells, label, load_target, pressure_error, profile_cells,
                                       target_beta)
     from mrx.relaxation.seeding import energy_seed
     from mrx.relaxation.twist import (AT_TARGET, build_slips, current_error, current_on_label, current_start,
@@ -332,8 +332,7 @@ def main(cfg, fit=None):
                 # mean of a function of the label
                 scale = dict(scale=pr.beta / beta)
                 p_q, beta = scale["scale"] * p_q, pr.beta
-            err, const = pressure_error(seq, compute_force(state.B_n, seq)[1], s_q, p_q,
-                                        ERROR_BINS)
+            err, const = pressure_error(seq, compute_force(state.B_n, seq)[1], s_q, p_q)
             results["pressure"]["rebuilds"].append(dict(step=it, label_it=info, error=err, constant=const,
                                                         beta=beta, **scale, **record))
             print(f"[pressure] step {it}: |p - p*| / |p*| {err:.3e} in the gauge <p> = <p*> (p + C, "

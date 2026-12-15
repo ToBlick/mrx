@@ -302,17 +302,17 @@ def _det_ratio(seq, Phi, reference=None):
     return frame_geometry(seq, Phi).jacobian_j / (seq.jacobian_j if reference is None else reference)
 
 
-def _backtrack(seq, base, delta, reference=None):
-    """``(lam, ratio)``: the largest ``lam`` of ``1, 1/2, ..., 2^-8`` for which no cell of ``base + lam delta``
-    loses more than :data:`MIN_DET_RATIO` of its volume, against the installed map or the ``det DPhi`` ``reference``
-    of another, or 0, and the ratio of ``det DPhi`` there."""
+def _backtrack(seq, delta, reference=None):
+    """``(lam, ratio)``: the largest ``lam`` of ``1, 1/2, ..., 2^-8`` for which no cell of the installed map moved by
+    ``lam delta`` loses more than :data:`MIN_DET_RATIO` of its volume, against the installed map or the ``det DPhi``
+    ``reference`` of another, or 0, and the ratio of ``det DPhi`` there."""
     lam = 1.0
     for _ in range(9):
-        ratio = _det_ratio(seq, moved(seq.map, base + lam * delta), reference)
+        ratio = _det_ratio(seq, moved(seq.map, lam * delta), reference)
         if float(jnp.min(ratio)) >= MIN_DET_RATIO:
             return lam, ratio
         lam *= 0.5
-    return 0.0, _det_ratio(seq, moved(seq.map, base), reference)
+    return 0.0, _det_ratio(seq, seq.map, reference)
 
 
 def install_map(seq, Phi, keep_preconditioners=False):
@@ -353,7 +353,7 @@ def _displacement(seq, dz, d, h1, reference=None):
     cells of size ``h1``), the backtracking factor ``lam``, the largest move in metres and the range of the ratio of
     ``det DPhi`` after and before, or after and of ``reference``, the ``det DPhi`` the volume bound holds against."""
     delta = tangent(seq, axis_step(seq, dz))
-    lam, ratio = _backtrack(seq, jnp.zeros_like(delta), delta, reference)
+    lam, ratio = _backtrack(seq, delta, reference)
     off = float(np.max(np.linalg.norm(d, axis=1)))
     return moved(seq.map, lam * delta), dict(
         axis_m=off, axis_cells=off / h1, h1_m=h1, lam=lam,
@@ -477,7 +477,7 @@ def harmonic_displacement(seq, q):
     shape = seq.basis_0.shape[0]
     delta = jnp.stack([(v.E(0).T @ v.M[0].solve(v._scalar_load_values(d, 0))).reshape(shape)
                        for v, d in zip(views, dX)])
-    lam, ratio = _backtrack(seq, jnp.zeros_like(delta), delta)
+    lam, ratio = _backtrack(seq, delta)
     return moved(seq.map, lam * delta), dict(shift_max=float(jnp.max(jnp.abs(q_q / (1.0 + dq_q)))), lam=lam,
                                              det_ratio_min=float(jnp.min(ratio)), det_ratio_max=float(jnp.max(ratio)))
 

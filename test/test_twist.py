@@ -42,7 +42,7 @@ def test_slip_move_and_derivative(seq, b0):
     _, T, _ = label(seq, b0, ANISOTROPY)
     mu_file = current_on_label(seq, b0, T, profile_cells(seq))
     slips, mu = build_slips(seq, b0, T, 0.9 * mu_file)
-    move, move_t = slips.maps(seq)
+    move, move_t = slips.maps()
     odd = seq.odd
     M2 = odd.M[2]
     rng = np.random.default_rng(0)
@@ -93,7 +93,7 @@ def test_one_slip_update_zeroes_the_weak_iota_residual(eq, seq, b0):
     (2026-11-24)."""
     s_q, T, _ = label(seq, b0, ANISOTROPY)
     slips, mu = build_slips(seq, b0, T, current_on_label(seq, b0, T, profile_cells(seq)))
-    move = slips.maps(seq)[0]
+    move = slips.maps()[0]
     residual = iota_residual(seq, b0, s_q, eq.iota, mu.size)
     r0 = np.asarray(residual(b0)[0], dtype=float)
     moments = np.abs(np.asarray(iota_residual(seq, b0, s_q, np.zeros_like, mu.size)(b0)[0], dtype=float)).max()
