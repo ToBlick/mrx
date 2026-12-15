@@ -20,7 +20,7 @@ in float32 (:data:`mrx.precision.LOW_DTYPE`), so the symmetry holds to the round
 
 A few steps of the gradient descent of the paper take positive steps, lower the energy and keep ``div B`` at round-off
 and the helicity up to grid-scale effects. The ten Newton steps of a run are on the Solov'ev fixture
-(test_solovev.py), where the equilibrium is known.
+(``seq``, :class:`test.solovev.Solovev`), where the equilibrium is known.
 
 The resistive step ``(M_2 + eps L_2) (B_1 - B_0) = -eps L_2 (B_0 - B_ref)`` lowers the distance from the reference
 by its energy identity ``(e_1, M_2 (e_0 - e_1)) = eps ||J(e_1)||^2_M``, ``e = B - B_ref``, ``J`` the weak current.

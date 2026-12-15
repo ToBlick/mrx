@@ -115,15 +115,6 @@ class Solovev:
         a = odd.S[1].solve(odd.G[1].T @ lift(load))
         return h * ((h @ load) / (h @ (odd.M[2] @ h))) + odd.G[1] @ a
 
-    def current(self, X):
-        """``mu0 J = curl B`` at the Cartesian points ``X``, Cartesian."""
-        R, Z = np.hypot(X[:, 0], X[:, 1]), X[:, 2]
-        cos, sin = X[:, 0] / R, X[:, 1] / R
-        pR, pZ = self.grad_psi(R, Z)
-        dF = -2.0 * self.d / self.F(self.psi(R, Z))                  # F' = -2 d / F
-        J_R, J_phi, J_Z = -dF * pZ / R, -(self.c * R + 2.0 * self.d / R), dF * pR / R
-        return np.stack([J_R * cos - J_phi * sin, J_R * sin + J_phi * cos, J_Z], axis=1)
-
     # the flux coordinates
     def s(self, psi):
         """The normalised toroidal flux of the surface ``psi``."""
@@ -185,15 +176,6 @@ class Solovev:
         w = np.where(m == 0, 1.0, 2.0) / N_U
         lmns = np.pad(lam, ((0, 0), (1, 0)))[:, :mpol]
         return (R @ cos) * w, (Z @ sin) * w, lmns
-
-    def point(self, rho, theta, phi, mpol=40):
-        """The Cartesian point of the logical coordinates of the wout, ``rho = sqrt(s)``, ``theta`` (the wout's angle
-        over 2 pi, counter-clockwise) and ``phi``, each a 1D array of the same length."""
-        rho, theta, phi = (np.atleast_1d(np.asarray(v, dtype=float)) for v in (rho, theta, phi))
-        rmnc, zmns, _ = self.surfaces(rho ** 2, mpol)
-        arg = 2.0 * np.pi * np.outer(theta, np.arange(mpol))
-        R, Z = np.sum(np.cos(arg) * rmnc, axis=1), np.sum(np.sin(arg) * zmns, axis=1)
-        return np.stack([R * np.cos(phi), R * np.sin(phi), Z], axis=1)
 
     def write_wout(self, path, ns=201, mpol=40):
         """Write the wout of the equilibrium on ``ns`` surfaces and ``mpol`` poloidal modes to ``path``. ``presf`` is
