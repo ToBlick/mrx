@@ -155,7 +155,8 @@ class TimeStepper(eqx.Module):
 
     The force is ``F = curl a + c h``, the divergence-free part of ``J x H`` (``H = Pi_1 B``,
     :func:`mrx.relaxation.physics.induction_field`) computed from a vector potential
-    ``a`` (one 1-form Laplacian solve) and the harmonic 2-forms ``h``, with no pressure solve.
+    ``a`` (one 1-form stiffness solve, ``S_1 a = curl^T (J x H)``) and the harmonic 2-forms ``h``, with no pressure
+    solve.
     With ``newton=True`` the velocity ``u`` is the Gauss-Newton direction ``curl a + c h``
     (:func:`mrx.relaxation.newton.target_direction`), with ``c`` the amplitude of the harmonic flow, controlled by
     ``newton_penalty``, ``newton_tol``, ``newton_maxiter`` and ``newton_mass_solve_tol``, the tolerance of the mass
@@ -191,7 +192,7 @@ class TimeStepper(eqx.Module):
     newton_mass_solve_tol: float = eqx.field(static=True, default=NEWTON_MASS_SOLVE_TOL)
     resistivity: float = 0.0
     resistive_reference: Optional[jnp.ndarray] = None
-    velocity_smoothing_scale: float = None
+    velocity_smoothing_scale: jnp.ndarray = None
     cfl_weights: jnp.ndarray = None
     harmonic: jnp.ndarray = None
     harmonic_norm_sq: jnp.ndarray = None
@@ -762,7 +763,7 @@ def print_summary(res: RelaxResult, ts: TimeStepper) -> None:
     print(f"    residual {resid[0]:.4e} -> {resid[-1]:.4e}  (mean over the last chunk of "
           f"{res.chunk} steps {resid[-res.chunk:].mean():.4e}, min {resid.min():.4e})")
     print(f"    best state: step {int(res.state.best.step)}, residual {float(res.state.best.resid):.4e}")
-    print(f"    |{name} - dE_ls| / E0 (the velocity's gradient part against grad p): median {np.median(ident):.3e}"
+    print(f"    |{name} - dE_ls| / E0 (the line search's model error and the substeps' error): median {np.median(ident):.3e}"
           f"  max {ident.max():.3e}")
     print(f"    {'W' if name == 'dW' else 'energy'} increases on {int((dE > 0).sum())}/{n} steps,  "
           f"||div B|| max {max(tr['div']):.3e},  "

@@ -10,8 +10,8 @@
   should conserve.
 - :func:`resistive_step` takes one implicit step of resistive diffusion.
 
-All functions are jit-compiled with the sequence as an argument. The first call on a sequence compiles, later
-calls on the same sequence (also with a new geometry) reuse the compiled code.
+Every function but :func:`pressure_values` is jit-compiled with the sequence as an argument. The first call on a
+sequence compiles, later calls on the same sequence (also with a new geometry) reuse the compiled code.
 """
 from typing import Optional
 

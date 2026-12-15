@@ -2,8 +2,8 @@
 
 The script builds the de Rham sequence of ``--geometry.path`` and the initial field on it, or reads the field of
 an earlier run with ``--output.restart``. It can open island chains at the transform the field has (``--seed``, see
-:func:`mrx.relaxation.seeding.energy_seed`). The descent runs in compiled chunks of steps until the force residual
-stops falling or the step budget is spent. The fixed point satisfies ``J x B = grad p``, where ``p`` is the
+:func:`mrx.relaxation.seeding.energy_seed`). The descent runs in compiled chunks of steps until the merit of the
+field (:mod:`mrx.relaxation.merit`) is below ``--tol`` at a chunk boundary or the step budget is spent. The fixed point satisfies ``J x B = grad p``, where ``p`` is the
 pressure that keeps the flow divergence-free, so the result is a finite-beta equilibrium.
 
 With ``--drive.resistivity C`` every step is followed by a resistive step of size ``C h_r^2`` (``h_r`` the radial
@@ -99,10 +99,12 @@ Output (in ``--output.out``):
                                  seconds of the compiled steps), ``total`` and ``compile`` since the start.
     checkpoints/state_<step>.h5  The descent state at the start and after every chunk
                                  (:func:`mrx.relaxation.loop.write_checkpoint`). ``best.h5`` holds the field with
-                                 the lowest residual, since the last move of the mesh. With ``--mesh.align`` every
-                                 checkpoint also holds its map (:func:`mrx.relaxation.mesh_motion.write_map`), which a
-                                 restart and ``scripts/poincare_trace.py`` install, and ``moved_<step>.h5`` holds the
-                                 field right after a move of the axis, on the moved map.
+                                 the lowest residual, since the last move of the mesh. Every checkpoint also holds
+                                 its map (:func:`mrx.relaxation.mesh_motion.write_map`), which a restart and
+                                 ``scripts/poincare_trace.py`` install, unless the run is on the file's own sections
+                                 (``--geometry.zeta phi`` without ``--mesh.align``). With ``--mesh.align``
+                                 ``moved_<step>.h5`` holds the field right after a move of the axis, on the moved
+                                 map.
     checkpoints/vacuum.h5        With ``--current.start``: the geometry file's field, without the current.
 """
 from __future__ import annotations
@@ -468,8 +470,8 @@ def main(cfg, fit=None):
     kwargs = cfg.relax_kwargs()
     newton = 'Gauss-Newton penalty=%g tol=%.1e maxiter=%d mass-solve-tol=%.0e' % (
         n.penalty, n.tol, n.maxiter, n.mass_solve_tol)
-    print(f"\n=== {newton if d.newton else 'gradient descent'}"
-          f"  smoothing@{ts.velocity_smoothing_scale:.3e}  steps<={b.steps} chunk={b.chunk} "
+    method = newton if d.newton else f"gradient descent  smoothing@{ts.velocity_smoothing_scale:.3e}"
+    print(f"\n=== {method}  steps<={b.steps} chunk={b.chunk} "
           f"tol={kwargs['tol']:.1e} stall={kwargs['stall']}"
           + (f"  drive: resistivity={dr.resistivity:g} h_r^2" if dr else "") + " ===", flush=True)
 
