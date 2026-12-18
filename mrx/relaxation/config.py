@@ -1,7 +1,7 @@
 """The settings of a relaxation run, used by ``scripts/relax.py`` and the tutorials.
 
 :class:`RelaxConfig` holds every setting of a run, grouped into small frozen dataclasses (geometry, the target transform, seeding,
-Newton solve, step budget, resistive drive, prescribed pressure, prescribed current, mesh motion, output). The defaults on the classes are the
+Newton solve, step budget, resistive drive, prescribed pressure, prescribed current, vacuum field, mesh motion, output). The defaults on the classes are the
 production values, and invalid combinations raise a ``ValueError`` when the config is created. ``relax.py`` turns
 the same classes into its command line with ``tyro.cli``. The docstring under each field is its help text, and a
 field ``x`` of the group ``g`` is the option ``--g.x`` (underscores written as hyphens). :attr:`RelaxConfig.params`
@@ -229,6 +229,17 @@ class Current:
 
 
 @dataclass(frozen=True)
+class Vacuum:
+    """Vacuum field: the run computes the vacuum field of the domain instead of relaxing."""
+    vacuum: Annotated[bool, tyro.conf.arg(name="vacuum", prefix_name=False)] = field(
+        default=False, metadata=dict(record="vacuum"))
+    """Solve only the vacuum field of the domain, the harmonic 2-form with the geometry file's toroidal flux (mrx.relaxation.initial_conditions.vacuum_field), write it and stop: no relaxation. With --mesh.align the pole goes onto the vacuum's axis first. A VMEC input namelist's start field is this vacuum already."""
+
+    def __bool__(self):
+        return self.vacuum
+
+
+@dataclass(frozen=True)
 class Mesh:
     """Motion of the mesh's axis onto the magnetic axis (mrx.relaxation.mesh_motion). The physical field and the targets stay, only the map moves."""
     align: bool = False
@@ -271,6 +282,7 @@ class RelaxConfig:
     drive: Drive = field(default=Drive(), metadata=dict(record_prefix="drive_"))
     pressure: Pressure = field(default=Pressure(), metadata=dict(record_prefix="pressure_"))
     current: Current = field(default=Current(), metadata=dict(record_prefix="current_"))
+    vacuum: Vacuum = Vacuum()
     mesh: Mesh = field(default=Mesh(), metadata=dict(record_prefix="mesh_"))
     output: Output = Output()
 
@@ -284,6 +296,9 @@ class RelaxConfig:
         if self.current and self.iota and not self.current.start:
             raise ValueError("--iota.target and --current.target both set the current: give one, or the current "
                              "target as the start's with --current.start")
+        if self.vacuum and (self.pressure or self.current or self.iota or self.seed or self.drive
+                            or self.output.restart):
+            raise ValueError("--vacuum relaxes nothing: it goes without targets, a seed, the drive and a restart")
         m = self.mesh
         if m and self.drive:
             raise ValueError("--mesh.align goes without --drive.resistivity: the reference field lives on the mesh it "

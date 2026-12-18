@@ -104,9 +104,11 @@ conversions `lift`, `to_working`, `low`. A solve returns its accumulated solutio
   first and last spline (zero at the axis and on the wall), phase and the amplitude `dBr` (a pairing, weight
   centred on the surface, cut by the wall) in the field's own straight-field-line angle. No resonance in the iota
   range: warns and returns the field unseeded.
-- `initial_conditions.py`: `initial_field`, `potential_two_form`. The field is in the file's units, tesla, not
-  normalised (since #58): E, F, helicity in T^2 m^3, T^2 m^1/2, T^2 m^4 per field period.
-- `config.py`: tyro dataclasses `RelaxConfig(geometry, iota, seed, newton, budget, drive, pressure, current, mesh, output)`.
+- `initial_conditions.py`: `initial_field` (`vacuum=True`: the harmonic 2-form with the file's toroidal flux,
+  `relax.py --vacuum` writes it and stops), `potential_two_form`, `vacuum_field`. The field is in the file's units,
+  tesla, not normalised (since #58): E, F, helicity in T^2 m^3, T^2 m^1/2, T^2 m^4 per field period.
+- `config.py`: tyro dataclasses `RelaxConfig(geometry, iota, seed, newton, budget, drive, pressure, current, vacuum,
+  mesh, output)`.
 
 ## Equilibrium input (`concepts/equilibrium_input.md`, `mrx/equilibria/`)
 
