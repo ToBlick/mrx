@@ -6,7 +6,8 @@
   the exact transform,
 - Newton steps from a perturbed exact state return to the discrete equilibrium next to the exact one,
 - with the exact pressure as the target of the shells and the exact transform as the target of the iota loop, the
-  relaxation from ``b0`` stays next to the exact equilibrium and meets both targets.
+  relaxation from ``b0`` stays next to the exact equilibrium and meets both targets,
+- the sensitivity of the equilibrium to a spline of the pressure target is the change of the relaxed field.
 
 The errors are relative to the exact norms over the plasma, at the quadrature points. The relaxation runs are in
 float64 only: a float32 Newton step costs three times a float64 one on the CPU.
@@ -20,8 +21,10 @@ from mrx.flux_label import ANISOTROPY
 from mrx.precision import DTYPE, eps
 from mrx.relaxation.loop import TimeStepper, initial_state, relax
 from mrx.relaxation.merit import MERIT_TOL
+from mrx.relaxation.newton import sensitivities
 from mrx.relaxation.physics import compute_force, current
-from mrx.relaxation.shells import build_shells, label, pressure_error, profile_cells
+from mrx.relaxation.shells import (PROFILE_DEGREE, build_shells, label, pressure_error, pressure_rows, profile_cells,
+                                   shell_table)
 from mrx.relaxation.twist import current_on_label, iota_fit, iota_newton, iota_residual, project_iota_target
 from test.conftest import field_error
 
@@ -48,6 +51,13 @@ STEPS = 5
 CHUNKS = 8
 #: The squared force residual an equilibrium is below (the production bar of the mesh moves).
 BAR = 1e-8
+#: The pressure column: the change of the target by this fraction of its largest value times a middle spline of the
+#: profile space, and the bound on the relative error of the column's field change against the change of the relaxed
+#: field. Measured 7.5e-2 at 3e-2 with the column solved to 1e-2, 7.2e-2 solved to 1e-6 and 1.3e-1 to 0.1, the cosine
+#: 0.998: the Gauss-Newton matrix leaves out the second variation's terms in the current, and the column holds the
+#: label. At 1e-1 and 1e-2 the error is the same, below 3e-3 the relaxations' merit floor (2e-7) takes over (float64,
+#: 2026-12-18).
+PRESSURE_STEP, COLUMN_BAND = 3e-2, 1e-1
 
 
 def _float64_only():
@@ -199,3 +209,43 @@ def test_the_exact_targets_are_a_fixed_point(eq, seq, b0):
     assert resid[-1] < BAR
     assert e_p < TARGET_BANDS["p"] and miss < TARGET_BANDS["iota"]
     assert end < 1.1 * start
+
+
+def test_the_pressure_column_is_the_response(eq, seq, b0):
+    """The relaxation from ``b0`` with the exact pressure as the shells' target, rebuilt before each chunk, ends at an
+    equilibrium ``B``. The sensitivity column of a middle spline ``phi_k`` of the profile space at ``B``
+    (:func:`mrx.relaxation.newton.sensitivities` with the shell rows of :func:`mrx.relaxation.shells.pressure_rows`, at
+    the production tolerance) is the field change of the equilibrium along the target ``p* + eps phi_k``: against the
+    change of the field relaxed from ``B`` with that target, divided by ``eps``, within :data:`COLUMN_BAND`."""
+    _float64_only()
+    ts = TimeStepper(seq=seq)
+    p_star = _p_star(eq)
+    cells = profile_cells(seq)
+    K, k = cells + PROFILE_DEGREE, (cells + PROFILE_DEGREE) // 2
+
+    def phi_k(s):
+        values, indices = shell_table(K, s)
+        return jnp.sum(values * (indices == k), axis=1)
+
+    def relaxed(B, change):
+        def rebuild(state, it):
+            s_q, _, _ = label(seq, state.B_n, ANISOTROPY)
+            shells, _ = build_shells(seq, state.B_n, s_q, p_star(s_q) + change * phi_k(s_q), ts.newton_penalty,
+                                     ts.newton_mass_solve_tol, cells)
+            return state, ts.with_shells(shells)
+        return relax(initial_state(B, ts), ts, steps=3 * STEPS, chunk=STEPS, rebuild=rebuild, verbose=False).state.B_n
+
+    B = relaxed(b0, 0.0)
+    s_q, _, _ = label(seq, B, ANISOTROPY)
+    shells, _ = build_shells(seq, B, s_q, p_star(s_q), ts.newton_penalty, ts.newton_mass_solve_tol, cells)
+    n_a = seq.even.n(1)
+    r = jnp.zeros((1, n_a + shells.g_p.size)).at[0, n_a:].set(pressure_rows(seq, shells, s_q)[k])
+    _, dB, _, info = sensitivities(seq, B, r, None, shells, None, ts.newton_penalty, maxiter=ts.newton_maxiter,
+                                   mass_tol=ts.newton_mass_solve_tol)
+    step = PRESSURE_STEP * float(jnp.max(jnp.abs(p_star(s_q))))
+    fd = (relaxed(B, step) - B) / step
+    err = float(seq.odd.l2_norm(fd - dB[0], 2) / seq.odd.l2_norm(fd, 2))
+    print(f"\n  column of spline {k} of {K}: MINRES {int(info[0])}, |dB| / |B| "
+          f"{float(seq.odd.l2_norm(dB[0], 2) / seq.odd.l2_norm(B, 2)):.3e}, against the relaxed change {err:.3e}")
+    assert info[0] > 0
+    assert err < COLUMN_BAND

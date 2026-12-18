@@ -40,7 +40,9 @@ The target is a profile ``p*(s)`` (mu0 p in T^2, from the geometry file or a VME
 :func:`load_target`), evaluated at the labels of the quadrature points. An island chain wider than the label's
 flattening width is one level set of the label, so the target has one value on it. A
 profile that an outer loop sets from the field, such as a fit of pressure data (``scripts/pressure_fit.py``), takes
-its place between chunks (:func:`mrx.relaxation.loop.relax`).
+its place between chunks (:func:`mrx.relaxation.loop.relax`). The change of the equilibrium along a change of the
+target is one sensitivity solve of the Newton system (:func:`mrx.relaxation.newton.sensitivities`) with the shell rows
+of :func:`pressure_rows`.
 """
 
 import equinox as eqx
@@ -168,10 +170,15 @@ class Shells(eqx.Module):
         return self.Xi @ y
 
 
+def _target_work(seq, Xi, p_q):
+    """The work ``int p* div xi_j dV`` of the target with the values ``p_q`` at the quadrature points along the shell
+    velocities ``xi_j`` (rows of ``Xi``), with the divergence of the ``xi_j`` themselves. Linear in the target."""
+    return Xi @ (seq.even.G[2].T @ seq.even.scalar_load_values(p_q, 3))
+
+
 @eqx.filter_jit
 def _shell_parts(seq, B, Xi, p_q, kappa, mass_tol):
-    # the target's work along xi_j, int p* div xi_j dV, with the divergence of the xi_j themselves
-    g_p = Xi @ (seq.even.G[2].T @ seq.even.scalar_load_values(p_q, 3))
+    g_p = _target_work(seq, Xi, p_q)
     penalty = parallel_penalty_profile(atom_profiles(seq, B), kappa)
     Hs = second_variation(seq, B, None, penalty, mass_tol)
     D = jax.lax.map(lambda xi: Xi @ Hs(xi), Xi)
@@ -195,6 +202,19 @@ def build_shells(seq, B, s_q, p_q, kappa, mass_tol, cells):
     # inverted on the host in float64, as the polar Gram blocks are: the block's condition (2e6 on li383 graded
     # (16,32,12)) is beyond a float32 inverse, which came out indefinite and stopped MINRES on nonpositive curvature
     return Shells(Xi, g_p, jnp.asarray(np.linalg.inv(np.asarray(D, dtype=np.float64)))), info
+
+
+@eqx.filter_jit
+def pressure_rows(seq, shells, s_q):
+    """``(K, K - 1)``: the shell rows of the sensitivity system (:func:`mrx.relaxation.newton.sensitivities`) along
+    the coefficients ``a_k`` of a pressure target ``p* = sum_k a_k phi_k`` on the profile space of the ``shells``, one
+    row per spline ``phi_k``, at the held label ``s_q``. The target enters the system only through its work along the
+    shells, which is linear in it, so the row of ``phi_k`` is that work for the target ``phi_k(s)``. The rows of the
+    potential, of the harmonic flows and of the slips are zero."""
+    K = shells.g_p.size + 1
+    values, indices = shell_table(K, s_q)
+    return jax.lax.map(lambda k: _target_work(seq, shells.Xi, jnp.sum(values * (indices == k), axis=1)),
+                       jnp.arange(K))
 
 
 def load_target(seq, spec, scale=1.0):

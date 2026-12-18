@@ -383,7 +383,8 @@ loop steps, on $\max(m, m_\mathrm{out})$. The step:
    $s$, no derivative of a sampled flux and no division by $s$,
 2. the target enters only the slip rows, so the derivative of the state along
    the target's moments is the Gauss-Newton step's solution for the slip rows'
-   derivative, one MINRES solve per moment. These columns are solved at the
+   derivative, one MINRES solve per moment to the sensitivity tolerance 1e-2
+   (`mrx.relaxation.newton.SENSITIVITY_TOL`), tighter than the step's 0.1. These columns are solved at the
    loop's first step and held for the run, so every later step is a chord
    step on the exact miss of its state,
 3. ideal moves keep the poloidal flux of every flux surface as a function of
@@ -456,7 +457,8 @@ merit of the outer loop $m_\mathrm{out}$ is that of the iota loop's step at the
 boundary: the change of the equilibrium $\delta_q y$ that its step $q$ of the
 current target would make, from the sensitivity system
 $\delta^2 W \, \delta_q y = -(q \cdot \partial_p) \delta_y W$ solved by the Newton
-step's Krylov method and preconditioner, measured in the same $D$ and $E$,
+step's Krylov method and preconditioner to the sensitivity tolerance 1e-2
+({func}`mrx.relaxation.newton.sensitivities`), measured in the same $D$ and $E$,
 $m_\mathrm{out}^2 = \delta_q y^T D \, \delta_q y / E$. It is recorded with every
 iota rebuild next to `r_max`. Without `--iota.target` it is 0: the fit of
 `scripts/pressure_fit.py` enters $m$ itself, through the shells it builds. The
