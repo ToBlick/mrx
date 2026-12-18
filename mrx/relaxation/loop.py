@@ -584,7 +584,8 @@ class RelaxResult(NamedTuple):
     and ``other``, the seconds spent outside the steps since the previous chunk's steps ended (or since
     the call, for the first chunk): the samples, ``on_chunk`` and ``rebuild``. A chunk runs as one compiled loop, so
     no step has a time of its own. ``checks`` holds the merit (:func:`state_merit`) and its blocks at every chunk
-    boundary after the rebuild there, when ``tol`` is set.
+    boundary after the rebuild there, when ``tol`` is set, with ``m_out`` where an ``outer`` gave one, and on a steps
+    stop with a ``rebuild`` the end state's with ``end``.
     """
     state: State
     steps: int
@@ -618,9 +619,10 @@ def state_merit(ts: TimeStepper, B: jnp.ndarray) -> tuple[float, dict]:
 def relax(state: State, ts: TimeStepper, steps: int, chunk: int = 500, it0: int = 0,
           tol: float = 0.0,
           stall: int = 0,
+          stall_factor: float = STALL_FACTOR,
           on_chunk: Optional[Callable[[RelaxResult], None]] = None,
           rebuild: Optional[Callable[[State, int], tuple[State, TimeStepper]]] = None,
-          settled: Optional[Callable[[int], bool]] = None,
+          outer: Optional[Callable[[int], Optional[float]]] = None,
           verbose: bool = True) -> RelaxResult:
     """Run up to ``steps`` relaxation steps in compiled chunks of ``chunk`` steps and return a :class:`RelaxResult`.
 
@@ -635,15 +637,19 @@ def relax(state: State, ts: TimeStepper, steps: int, chunk: int = 500, it0: int 
     a move of the mesh or a seed changes the state. A stepper with arrays of the same shapes does not recompile the
     chunk. The time of ``rebuild`` is not in the result's ``wall``.
 
-    The run stops (``"converged"``) at the first chunk boundary at which the merit of the field (:func:`state_merit`),
-    taken after the rebuild there with the targets the next chunk would run with, is below ``tol``, and ``settled(it)``,
-    asked then, returns ``True``: the caller's veto for a boundary at which the problem itself changed (a move of the
-    mesh, a seed, a stage of a continuation). The merit holds every row of the Newton system, the force's and the
-    targets', so an outer loop that still moves its target keeps it up. With ``stall`` it stops (``"stalled"``) at a
-    boundary that ``settled`` lets stop where the merits of the boundaries have stalled (:func:`mrx.relaxation.merit.
-    stalled` over the last ``stall`` boundaries): below ``MERIT_TOL`` and no longer falling towards a tighter ``tol``.
-    Otherwise the run stops after ``steps`` (``"steps"``). ``tol = 0`` runs all ``steps``. A run that stops at a rebuild has handed that boundary to
-    ``on_chunk`` already, with ``stop`` still ``"running"``.
+    The run tests its stop at the chunk boundaries, after the rebuild there, on the stop merit ``max(m, m_out)``: ``m``
+    the merit of the field (:func:`state_merit`), taken with the targets the next chunk would run with, and
+    ``m_out = outer(it)`` the merit of the caller's outer loops at the boundary ``it``, the size of their step there (0
+    without ``outer``). The merit holds every row of the Newton system, the force's and the targets', so an outer loop
+    that still moves its target keeps ``m`` up too. ``outer(it)`` returns ``None`` at a boundary at which the run tests
+    no stop: a stage of a continuation, a seed still pending, or an outer loop that took no step there. A rebuild that
+    changes the field (a move of the mesh, a seed) starts the tests anew: no test at that boundary, and the stop merits
+    before it are not compared with those after. The run stops (``"converged"``) at the first test with a stop merit
+    below ``tol``, or (``"stalled"``) at the first test at which the stop merits of the tests since the start or the
+    last change of the field have stalled (:func:`mrx.relaxation.merit.stalled` with the window ``stall`` and the factor
+    ``stall_factor``). Otherwise the run stops after ``steps`` (``"steps"``), with the end state's merit as the last
+    check (``end``), taken with a ``rebuild`` with the targets the last chunk ran with. ``tol = 0`` runs all ``steps``.
+    A run that stops at a rebuild has handed that boundary to ``on_chunk`` already, with ``stop`` still ``"running"``.
     """
     if chunk < 1 or steps % chunk:
         raise ValueError("steps must be a positive multiple of chunk")
@@ -656,22 +662,36 @@ def relax(state: State, ts: TimeStepper, steps: int, chunk: int = 500, it0: int 
     timing: list = []
     checks: list = []
     wall = 0.0      # the seconds of the compiled steps
+    history: list = []      # the stop merits of the tests since the start or the last change of the field
 
     def result(n_done, stop):
         return RelaxResult(state, n_done, stop, wall, trace, qoi, chunk, E0, timing, checks)
 
-    def converged(it, veto):
-        """``"converged"`` if the merit of the field at the boundary ``it`` is below ``tol``, ``"stalled"`` if the
-        merits have stalled there, ``None`` otherwise or when ``veto`` does not let it stop."""
+    def converged(it, outer, changed):
+        """``"converged"`` if the stop merit ``max(m, m_out)`` at the boundary ``it`` is below ``tol``, ``"stalled"`` if
+        the stop merits of the tests since the start or the last change of the field have stalled there, ``None``
+        otherwise, where ``outer`` gives no ``m_out`` or where the rebuild ``changed`` the field."""
         if not tol:
             return None
         m, shares = state_merit(ts, state.B_n)
+        m_out = None if changed else 0.0 if outer is None else outer(it)
         checks.append(dict(step=it, merit=m, **shares))
+        if outer is not None and m_out is not None:
+            checks[-1]["m_out"] = m_out
         if verbose:
             print(f"  [merit] it {it}: {m:.3e} (" + ", ".join(f"{k} {v / m ** 2:.3f}" for k, v in shares.items())
-                  + " of its square)", flush=True)
-        end = "converged" if m < tol else ("stalled" if stalled([c["merit"] for c in checks], stall) else None)
-        return end if end is None or veto is None or veto(it) else None
+                  + " of its square)" + (", the field changed, no stop test" if changed else ", no stop test"
+                                           if m_out is None else f", m_out {m_out:.3e}" if m_out else ""),
+                  flush=True)
+        if changed:
+            history.clear()
+        if m_out is None:
+            return None
+        m_stop = max(m, m_out)
+        if m_stop < tol:
+            return "converged"
+        history.append(m_stop)
+        return "stalled" if stalled(history, stall, stall_factor) else None
 
     def record(it, scalars):
         for k, v in dict(it=it, wall=wall, **scalars).items():
@@ -688,9 +708,12 @@ def relax(state: State, ts: TimeStepper, steps: int, chunk: int = 500, it0: int 
     n_done, stop = 0, "running"
     for _ in range(steps // chunk):
         if n_done:
+            changed = False
             if rebuild is not None:
+                B = state.B_n
                 state, ts = rebuild(state, it0 + n_done)
-            stop = converged(it0 + n_done, settled) or "running"
+                changed = not bool(jnp.array_equal(B, state.B_n))
+            stop = converged(it0 + n_done, outer, changed) or "running"
             if stop != "running":
                 break
         t_steps, e_steps = time.perf_counter(), time.time()
@@ -729,17 +752,23 @@ def relax(state: State, ts: TimeStepper, steps: int, chunk: int = 500, it0: int 
                      f"||delta||/||B|| mean {ch['res_moved'].mean():.2e}" if ts.resistive else ""),
                   flush=True)
         if n_done == steps:
-            # no rebuild follows the last chunk, so only a run without outer loops can converge here
-            stop = (converged(it, None) if rebuild is None else None) or "steps"
+            # no rebuild follows the last chunk, so only a run without outer loops can converge here. With them the
+            # end state's merit is taken with the targets the last chunk ran with, so that the last check is the end
+            # state's
+            stop = (converged(it, None, False) if rebuild is None else None) or "steps"
+            if rebuild is not None and tol:
+                m, shares = state_merit(ts, state.B_n)
+                checks.append(dict(step=it, merit=m, end=True, **shares))
         if on_chunk is not None:
             on_chunk(result(n_done, stop))
         if stop != "running":
             break
-    if verbose and stop == "converged":
-        print(f"  [converged] merit {checks[-1]['merit']:.3e} below {tol:.1e} at it={it0 + n_done}", flush=True)
-    if verbose and stop == "stalled":
-        print(f"  [stalled] merit {checks[-1]['merit']:.3e}, best of the last {stall} checks not below "
-              f"{STALL_FACTOR:g} times the best before, at it={it0 + n_done}", flush=True)
+    if verbose and stop in ("converged", "stalled"):
+        c = checks[-1]
+        what = f"max(m, m_out) {max(c['merit'], c['m_out']):.3e}" if "m_out" in c else f"merit {c['merit']:.3e}"
+        print(f"  [converged] {what} below {tol:.1e} at it={it0 + n_done}" if stop == "converged" else
+              f"  [stalled] {what}, best of the last {stall} stop tests not below {stall_factor:g} times the best "
+              f"before, at it={it0 + n_done}", flush=True)
 
     res = result(n_done, stop)
     if verbose:

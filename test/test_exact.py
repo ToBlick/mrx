@@ -34,10 +34,10 @@ from test.conftest import field_error
 #: order), 88 % of it in the two radial cells the axis functions' derivative rings take. At p = 3 the best
 #: approximation is 8.7e-4 at K = 3 against 7.4e-4 at K = 1.
 BANDS = dict(B=7e-3, J=8e-2, p=1.4e-2, iota=7e-5, iota_fit=8e-5)
-#: The end of the run with the exact targets, stopped by the merit after 10 steps: the pressure against the projected
-#: target 3.4e-3 and the transform's weak residual 1.7e-5 (boundaries at 5 and 10: merit 2.9e-5 and 1.9e-6, the slips'
-#: part of m^2 0.99 and 0.91, iota r_max 4.4e-4 and 1.4e-5, the loop's step m_out 3.5e-5 and 2.1e-6, float64,
-#: 2026-11-24). 71 s on 8 CPU cores.
+#: The end of the run with the exact targets, stopped by the stop merit after 15 steps: the pressure against the
+#: projected target 4.4e-3 and the transform's weak residual 2.3e-6 (boundaries at 5, 10 and 15: merit 8.0e-5, 4.5e-6
+#: and 4.0e-7, the slips' part of m^2 1.00, 0.98 and 0.75, iota r_max 5.7e-4, 1.9e-5 and 1.9e-6, the loop's step m_out
+#: 9.4e-5, 6.0e-6 and 4.1e-7, float64, 2026-12-18). 64 s on 16 CPU cores.
 TARGET_BANDS = dict(p=4.5e-3, iota=2.5e-5)
 #: The size of the smooth perturbation of the Newton run, relative to the field.
 PERTURBATION = 1e-3
@@ -149,14 +149,14 @@ def test_newton_returns_to_the_discrete_equilibrium(eq, seq, b0):
 
 
 def test_the_exact_targets_are_a_fixed_point(eq, seq, b0):
-    """Newton steps from ``b0`` in chunks with the exact pressure as the shells' target and the exact transform,
-    projected onto the profile space as production does (:func:`mrx.relaxation.twist.project_iota_target`), as the
-    target of the iota loop (:func:`mrx.relaxation.twist.iota_newton` before each chunk, from the current ``b0``
-    carries), both on the field's label rebuilt before each chunk, until the merit of the field with the rebuilt targets
-    falls below production's :data:`~mrx.relaxation.merit.MERIT_TOL` (:func:`mrx.relaxation.loop.state_merit`) and the
-    size of the loop's next step in the merit's norm too (:func:`mrx.relaxation.twist.outer_step_merit`) before
-    the cap of :data:`CHUNKS` chunks: they descend, stop on the merit, end below :data:`BAR`, at the pressure and the
-    projected transform within :data:`TARGET_BANDS` and as close to the exact field as the projection, within 1.1
+    """Newton steps from ``b0`` in chunks with the exact pressure as the shells' target and the exact transform, projected
+    onto the profile space as production does (:func:`mrx.relaxation.twist.project_iota_target`), as the target of the
+    iota loop (:func:`mrx.relaxation.twist.iota_newton` before each chunk, from the current ``b0`` carries), both on the
+    field's label rebuilt before each chunk, until the stop merit, the larger of the merit of the field with the rebuilt
+    targets (:func:`mrx.relaxation.loop.state_merit`) and the size of the loop's step in the merit's norm
+    (:func:`mrx.relaxation.twist.outer_step_merit`), falls below production's :data:`~mrx.relaxation.merit.MERIT_TOL`
+    before the cap of :data:`CHUNKS` chunks: they descend, stop on the merit, end below :data:`BAR`, at the pressure and
+    the projected transform within :data:`TARGET_BANDS` and as close to the exact field as the projection, within 1.1
     times the error of ``b0``. Every step's merit is in the trace with its blocks."""
     _float64_only()
     ts = TimeStepper(seq=seq, newton=True)
@@ -177,10 +177,10 @@ def test_the_exact_targets_are_a_fixed_point(eq, seq, b0):
         loop.append((rec["r_max"], rec["m_out"]))
         return state, ts_k.with_slips(slips)
 
-    def settled(it):
-        return loop[-1][1] < MERIT_TOL
+    def outer(it):
+        return loop[-1][1]
     res = relax(initial_state(b0, ts), ts, steps=CHUNKS * STEPS, chunk=STEPS, tol=MERIT_TOL, rebuild=rebuild,
-                settled=settled, verbose=False)
+                outer=outer, verbose=False)
     print("\n  merit per step " + " ".join(f"{m:.1e}" for m in res.trace["merit"])
           + "\n  boundaries (step, merit, F S Y parts of m^2, iota r_max, m_out): "
           + ", ".join(f"({c['step']}, {c['merit']:.1e}, {c['F'] / c['merit'] ** 2:.2f} {c['S'] / c['merit'] ** 2:.2f} "

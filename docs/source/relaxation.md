@@ -144,7 +144,7 @@ the pair `--seed` / `--no-seed`:
 | seed | `--seed`, `--seed.iotas`, `--seed.amplitudes`, `--seed.scale` |
 | descent | `--descent.method {newton,gradient}` |
 | newton | `--newton.penalty`, `--newton.tol`, `--newton.maxiter`, `--newton.mass-solve-tol` |
-| budget | `--budget.steps`, `--budget.chunk`, `--tol`, `--outer-tol`, `--stall`, `--budget.stages` |
+| budget | `--budget.steps`, `--budget.chunk`, `--tol`, `--stall`, `--stall-factor`, `--budget.stages` |
 | drive | `--drive.resistivity`, `--drive.reference`, `--drive.reference-smoothing`, `--drive.chain`, `--drive.eps` |
 | pressure | `--pressure.target`, `--pressure.scale`, `--pressure.beta`, `--pressure.anisotropy`, `--pressure.label-tol`, `--pressure.label-check`, `--pressure.cells` |
 | current | `--current.target`, `--current.scale`, `--current.start` |
@@ -432,30 +432,38 @@ best field since the last move.
 
 ## Stopping
 
-The run stops at the first chunk boundary at which the merit of the field is
-below `--tol` (1e-5), or when
-`--budget.steps` is spent. The merit is the norm of the Newton system's
-right-hand side in the inverse of its preconditioner, relative to the field
-energy, $m^2 = r^T D^{-1} r / E$ (`mrx.relaxation.merit`): the force's row in
-the spline atom of the Gauss-Newton operator, the shells' rows of a pressure
-target and the slips' rows of a current target in the inverses of their
-blocks. It is taken after the rebuild at the boundary, with the targets the
-next chunk would run with. With `--iota.target` the loop's own step must be
-small as well: the change of the equilibrium $\delta_q y$ that its step $q$ of
-the current target would make, from the sensitivity system
+The run stops at the first chunk boundary at which the stop merit
+$\max(m, m_\mathrm{out})$ is below `--tol` (1e-6), when it stalls, or when
+`--budget.steps` (500 Newton steps unless given, a cap) is spent. The merit of
+the field $m$ is the norm of the Newton system's right-hand side in the inverse
+of its preconditioner, relative to the field energy, $m^2 = r^T D^{-1} r / E$
+(`mrx.relaxation.merit`): the force's row in the spline atom of the
+Gauss-Newton operator, the shells' rows of a pressure target and the slips'
+rows of a current target in the inverses of their blocks. It is taken after the
+rebuild at the boundary, with the targets the next chunk would run with. The
+merit of the outer loop $m_\mathrm{out}$ is that of the iota loop's step at the
+boundary: the change of the equilibrium $\delta_q y$ that its step $q$ of the
+current target would make, from the sensitivity system
 $\delta^2 W \, \delta_q y = -(q \cdot \partial_p) \delta_y W$ solved by the Newton
 step's Krylov method and preconditioner, measured in the same $D$ and $E$,
-$m_\mathrm{out}^2 = \delta_q y^T D \, \delta_q y / E$, below `--outer-tol`
-(unset, `--tol`). `m_out` is recorded with every iota rebuild next to
-`r_max`. The targets must be on in full, and no
-move of the mesh and no seed may happen at that boundary or be pending. Every
-step's merit and its blocks' parts of $m^2$ are in the trace (`merit`,
-`merit_F`, `merit_S`, `merit_Y`, and `merit_H` for a harmonic flow), every
-boundary's under `stopping` in `relax.json`, the reason (`converged`,
-`stalled` or `steps`) under `summary`. `--tol 0` runs all of `--budget.steps`.
-A run to a `--tol` below 1e-5 stops as `stalled` once its merit is below 1e-5
-and no longer falls: the best merit of the last `--stall` boundaries (5) is
-above 0.9 times the best before them (`mrx.relaxation.merit.stalled`).
+$m_\mathrm{out}^2 = \delta_q y^T D \, \delta_q y / E$. It is recorded with every
+iota rebuild next to `r_max`. Without `--iota.target` it is 0: the fit of
+`scripts/pressure_fit.py` enters $m$ itself, through the shells it builds. The
+targets must be on in full, no move of the mesh and no seed may happen at that
+boundary or be pending, and with `--iota.target` the loop must take its step
+there. Every step's merit and its blocks' parts of $m^2$ are in the trace
+(`merit`, `merit_F`, `merit_S`, `merit_Y`, and `merit_H` for a harmonic flow),
+every boundary's merit under `stopping` in `relax.json` (with `m_out` where the
+run tests its stop), the reason (`converged`, `stalled` or `steps`) under
+`summary`. `--tol 0` runs all of `--budget.steps`. The run stops as `stalled`
+once the stop merit no longer falls: the best of its last `--stall` tests (5) is
+above `--stall-factor` (1) times the best before them, so they set no new best
+(`mrx.relaxation.merit.stalled`). The tests count from the start of the run or
+the last move of the mesh or seed. These change the field, so the stop merits
+before them are not compared with those after. `summary` has the merits
+reached, `merit` and `m_out`. A run that ends on `--budget.steps` with targets or
+`--mesh.align` adds the end state's merit, with the targets the last chunk ran
+with, as the last entry of `stopping` (`end`), so `merit` is the end state's.
 
 The squared normalised force residual
 $\mathrm{resid} = \|F\|_M^2 / \|\nabla(B^2/2)\|^2$ is recorded at every
@@ -475,7 +483,7 @@ directory without `MRX_DATA` ([Running on a cluster](cluster.md)).
 
 | file | content |
 |---|---|
-| `relax.json` | `params`: the configuration, flat, plus `geometry_path`, `ic`, `resolution`, `nfp`, `h_r_sq`, `start_step`. `ic`: the initial field's numbers. `iota`, `seed`, `drive`: when used. `pressure`: the target and `rebuilds`, before every chunk and at the end of the run: `step`, `label_it`, `error` and `constant` (the pressure's error against the target and its constant $C$ over the target's maximum), `beta` (the target's), `scale` (its factor, with `--pressure.beta`) and, before every chunk, `shell_it` (the signed counts of the shells' Poisson solves) with `scripts/pressure_fit.py` also `fit`, the posterior. `current`: the target, the centres `x` (in $\sqrt{s}$) of the splines of the profile space and the target's moments `target_moments` ($\mu_0 I$ in T m), and `rebuilds`, before every chunk and at the end: `step`, `label_it`, `error` (the current's error against the target) and the field's `moments`. `stages`: the number of stages of `--budget.stages`. `continuation`: per stage the `step` it begins at and its `t`. `trace`, per step: `dE`, `dE_ls`, `F` (the force residual), `resid`, `dt`, `dt_star`, `cfl` (`dt cfl` cells crossed by the step), `substeps`, `div`, `cos`, `newton_it`, `res_it`, `res_moved`, with Newton steps `merit` and `merit_F` (and `merit_H`, `merit_S`, `merit_Y` for the blocks present, their parts of `merit^2`), with a pressure or current target also `dW`, without stellarator symmetry also `F_h` (the norm of the harmonic part of the force, a part of `F`) and `c_h` (the norm of the step's harmonic displacement). `qoi`, per chunk: `it`, `wall`, `E`, `F`, `resid`, `helicity`, `JoverB`, `JB`. `timing`, per chunk: `steps` (its first and last step), `wall` (the seconds of its compiled steps, the first chunk's with their compilation), `compile` (the part of `wall` spent compiling) and `other` (the seconds outside the steps before it: samples, checkpoints, rebuilds). A chunk is one compiled loop, so no step has a time of its own. `stopping`: the merit and its blocks' parts of $m^2$ at every chunk boundary, after its rebuild. `timings`: the wall times of the run's phases, each `{"seconds", "compile"}` with the part JAX spent compiling (`mrx.timings`): `started` (the epoch time at the start, the clock of a job's `run.ts`), `setup` (`imports`, `sequence` with the nullspaces, `initial_field`, `label`), `chunks` (per chunk its `steps`, `seconds` and `compile` of its compiled steps, `minres` the steps' signed MINRES counts), `rebuilds` (per chunk boundary `step`, `mesh` the axis check or move, `preconditioners`, `label`, `pressure`, `shells`, `iota` the loop's step with its `columns`, `direction` and `m_out` solves, at an equilibrium before a move `label_before_move` and `iota_before_move`, and `total`), `checkpoints` (per write its `name`), `loop` (the seconds of the compiled steps), `total` and `compile` since the start. `summary`: the stopping reason `stop` (`converged`, `stalled` or `steps`) and `best_step`, with a target also `W_removed`, with `--pressure.target` `beta`, `pressure_error` and `pressure_constant` at the end, with `--current.target` `current_error`, with `--iota.target` `iota_r_max`. `iota`: the target, the centres `x` of the moments, `rebuilds` before every chunk at which the loop steps (`r`, the weak residual, `r_max`, `r_rms`, `m_out` (the size of the loop's step in the merit's norm, with its blocks and MINRES count), `mu` and `lam`, the field's moments and the new target, `delta`, `r_eq`, `minres`, `columns` (`solved` at the loop's first step, `held` after)), `held` (the boundaries at which the target was held after a move), `end` (the weak residual at the end) and `seed_step`. `mesh`, with `--mesh.align`: `start` (the rounds of the first move), `moves` and `checks` (the chunk boundaries with and without a move), `chunks` and `builds` (the preconditioners). |
+| `relax.json` | `params`: the configuration, flat, plus `geometry_path`, `ic`, `resolution`, `nfp`, `h_r_sq`, `start_step`. `ic`: the initial field's numbers. `iota`, `seed`, `drive`: when used. `pressure`: the target and `rebuilds`, before every chunk and at the end of the run: `step`, `label_it`, `error` and `constant` (the pressure's error against the target and its constant $C$ over the target's maximum), `beta` (the target's), `scale` (its factor, with `--pressure.beta`) and, before every chunk, `shell_it` (the signed counts of the shells' Poisson solves) with `scripts/pressure_fit.py` also `fit`, the posterior. `current`: the target, the centres `x` (in $\sqrt{s}$) of the splines of the profile space and the target's moments `target_moments` ($\mu_0 I$ in T m), and `rebuilds`, before every chunk and at the end: `step`, `label_it`, `error` (the current's error against the target) and the field's `moments`. `stages`: the number of stages of `--budget.stages`. `continuation`: per stage the `step` it begins at and its `t`. `trace`, per step: `dE`, `dE_ls`, `F` (the force residual), `resid`, `dt`, `dt_star`, `cfl` (`dt cfl` cells crossed by the step), `substeps`, `div`, `cos`, `newton_it`, `res_it`, `res_moved`, with Newton steps `merit` and `merit_F` (and `merit_H`, `merit_S`, `merit_Y` for the blocks present, their parts of `merit^2`), with a pressure or current target also `dW`, without stellarator symmetry also `F_h` (the norm of the harmonic part of the force, a part of `F`) and `c_h` (the norm of the step's harmonic displacement). `qoi`, per chunk: `it`, `wall`, `E`, `F`, `resid`, `helicity`, `JoverB`, `JB`. `timing`, per chunk: `steps` (its first and last step), `wall` (the seconds of its compiled steps, the first chunk's with their compilation), `compile` (the part of `wall` spent compiling) and `other` (the seconds outside the steps before it: samples, checkpoints, rebuilds). A chunk is one compiled loop, so no step has a time of its own. `stopping`: the merit and its blocks' parts of $m^2$ at every chunk boundary, after its rebuild, with the outer loop's `m_out` where the run tests its stop. `timings`: the wall times of the run's phases, each `{"seconds", "compile"}` with the part JAX spent compiling (`mrx.timings`): `started` (the epoch time at the start, the clock of a job's `run.ts`), `setup` (`imports`, `sequence` with the nullspaces, `initial_field`, `label`), `chunks` (per chunk its `steps`, `seconds` and `compile` of its compiled steps, `minres` the steps' signed MINRES counts), `rebuilds` (per chunk boundary `step`, `mesh` the axis check or move, `preconditioners`, `label`, `pressure`, `shells`, `iota` the loop's step with its `columns`, `direction` and `m_out` solves, at an equilibrium before a move `label_before_move` and `iota_before_move`, and `total`), `checkpoints` (per write its `name`), `loop` (the seconds of the compiled steps), `total` and `compile` since the start. `summary`: the stopping reason `stop` (`converged`, `stalled` or `steps`), `merit` and `m_out` (the last check's) and `best_step`, with a target also `W_removed`, with `--pressure.target` `beta`, `pressure_error` and `pressure_constant` at the end, with `--current.target` `current_error`, with `--iota.target` `iota_r_max`. `iota`: the target, the centres `x` of the moments, `rebuilds` before every chunk at which the loop steps (`r`, the weak residual, `r_max`, `r_rms`, `m_out` (the size of the loop's step in the merit's norm, with its blocks and MINRES count), `mu` and `lam`, the field's moments and the new target, `delta`, `r_eq`, `minres`, `columns` (`solved` at the loop's first step, `held` after)), `held` (the boundaries at which the target was held after a move), `end` (the weak residual at the end) and `seed_step`. `mesh`, with `--mesh.align`: `start` (the rounds of the first move), `moves` and `checks` (the chunk boundaries with and without a move), `chunks` and `builds` (the preconditioners). |
 | `checkpoints/state_<step>.h5` | the descent state at step 0 and after every chunk (`mrx.relaxation.loop.write_checkpoint`): every leaf of `State` as a dataset (`B_n`, `warm.J`, ...), the discretisation as attributes |
 | `checkpoints/best.h5` | the field of lowest residual |
 | `checkpoints/moved_<step>.h5` | with `--mesh.align`, the state right after a move of the pole, on the moved map |

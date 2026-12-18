@@ -2,10 +2,10 @@
 
 The script builds the de Rham sequence of ``--geometry.path`` and the initial field on it, or reads the field of
 an earlier run with ``--output.restart``. It can open island chains at the transform the field has (``--seed``, see
-:func:`mrx.relaxation.seeding.energy_seed`). The descent runs in compiled chunks of steps until the merit of the
-field (:mod:`mrx.relaxation.merit`) is below ``--tol`` at a chunk boundary or the step budget is spent. The fixed
-point satisfies ``J x B = grad p``, where ``p`` is the pressure that keeps the flow divergence-free, so the result is
-a finite-beta equilibrium.
+:func:`mrx.relaxation.seeding.energy_seed`). The descent runs in compiled chunks of steps until the stop merit, the
+larger of the merit of the field (:mod:`mrx.relaxation.merit`) and that of the outer loops, is below ``--tol`` at a
+chunk boundary, it stalls, or the step budget is spent. The fixed point satisfies ``J x B = grad p``, where ``p`` is the
+pressure that keeps the flow divergence-free, so the result is a finite-beta equilibrium.
 
 With ``--drive.resistivity C`` every step is followed by a resistive step of size ``C h_r^2`` (``h_r`` the radial
 cell size) that pulls the current towards that of the ``--drive.reference`` field. The reference is first smoothed
@@ -40,19 +40,23 @@ The target is kept in every checkpoint (attribute ``iota_target``), so a restart
 mean of the transform's miss, the weak residual, is below :data:`mrx.relaxation.twist.AT_TARGET` of the target's largest
 value.
 
-A run stops at the first chunk boundary at which the merit of the field is below ``--tol`` (1e-5), or
-after ``--budget.steps``. The merit is the norm of the Newton system's right-hand side in its preconditioner relative to
-the field energy, ``m^2 = r^T D^-1 r / E`` (:mod:`mrx.relaxation.merit`), taken after the rebuild at that boundary with
-the targets of the next chunk: the force's row, the shells' rows of the pressure and the slips' rows of the current,
-whose target the iota loop has just set. With ``--iota.target`` the loop's step must be small too: the change of the
-equilibrium that its step of the current target would make, from one solve of the Newton system for that step, in the
-merit's norm, ``m_out`` (:func:`mrx.relaxation.twist.outer_step_merit`), below ``--outer-tol`` (unset, ``--tol``). It
-is recorded with every iota rebuild next to ``r_max``. The targets must be on in full (the last of ``--budget.stages``), and neither a move of the mesh nor
-a seed may happen at that boundary or still be pending. Every step logs the merit and its blocks' parts of ``m^2`` in
-the trace (``merit``, ``merit_F``, ``merit_S``, ``merit_Y``), every boundary's test is recorded under ``stopping``, the
-stop reason under ``summary``. The squared force residual stays in the trace as a diagnostic. With ``--tol 0`` the run
-takes all of ``--budget.steps``. A run to a ``--tol`` below 1e-5 stops as stalled once below 1e-5 its merit no longer
-falls (``--stall``).
+A run stops at the first chunk boundary at which the stop merit ``max(m, m_out)`` is below ``--tol`` (1e-6), when it
+stalls, or after ``--budget.steps`` (500 Newton steps unless given, a cap). ``m`` is the merit of the field, the norm of
+the Newton system's right-hand side in its preconditioner relative to the field energy, ``m^2 = r^T D^-1 r / E``
+(:mod:`mrx.relaxation.merit`), taken after the rebuild at that boundary with the targets of the next chunk: the force's
+row, the shells' rows of the pressure and the slips' rows of the current, whose target the iota loop has just set.
+``m_out`` is the merit of the outer loop: with ``--iota.target`` the change of the equilibrium that the loop's step of
+the current target at that boundary would make, from one solve of the Newton system for that step, in the merit's norm
+(:func:`mrx.relaxation.twist.outer_step_merit`), recorded with every iota rebuild next to ``r_max``. Without it
+``m_out`` is 0: the fit of ``scripts/pressure_fit.py`` enters ``m`` itself, through the shells it builds. The targets
+must be on in full (the last of ``--budget.stages``), neither a move of the mesh nor a seed may happen at that boundary
+or still be pending, and with ``--iota.target`` the loop must take its step there. Every step logs the merit and its
+blocks' parts of ``m^2`` in the trace (``merit``, ``merit_F``, ``merit_H``, ``merit_S``, ``merit_Y``), every boundary's
+test is recorded under ``stopping``, the stop reason under ``summary``. The squared force residual stays in the trace as
+a diagnostic. With ``--tol 0`` the run takes all of ``--budget.steps``. The run stops as stalled once the best stop
+merit of its last ``--stall`` tests (5) is above ``--stall-factor`` (1) times the best before them, no new best
+(:func:`mrx.relaxation.merit.stalled`). The tests count from the start of the run or the last move of the mesh or seed:
+these change the field, so the stop merits before them are not compared with those after.
 
 The JAX compilation cache keeps the compiled programs on disk (:func:`mrx.paths.compile_cache`), so a second run of the
 same discretisation compiles little. ``--output.no-compile-cache`` or an empty ``MRX_COMPILE_CACHE`` turns it off.
@@ -82,12 +86,13 @@ Output (in ``--output.out``):
                                  (the target's moments and before every chunk and at the end the current's), ``mesh``
                                  (the moves of the start, every move of the axis and every check without a move, the
                                  chunks' MINRES counts and the builds of the preconditioners), ``stopping`` (the
-                                 merit and its blocks at every chunk boundary), the per-step ``trace``, the per-chunk
+                                 merit and its blocks at every chunk boundary, with the outer loops' ``m_out`` where
+                                 the run tests its stop), the per-step ``trace``, the per-chunk
                                  ``qoi``, the
                                  per-chunk ``timing`` (the step range, the seconds of its compiled steps and the
                                  seconds outside them before it, :class:`mrx.relaxation.loop.RelaxResult`) and the
-                                 ``summary``, whose ``stop`` is ``converged``, ``stalled`` or ``steps``. The file is rewritten
-                                 after every chunk.
+                                 ``summary``, whose ``stop`` is ``converged``, ``stalled`` or ``steps``, with the
+                                 merits reached (``merit`` and ``m_out``). The file is rewritten after every chunk.
                                  ``timings`` holds the wall times of the run's phases, each ``{"seconds": s,
                                  "compile": c}`` with ``c`` the part JAX spent compiling (:mod:`mrx.timings`):
                                  ``started`` (the epoch time at the start, the clock of a job's ``run.ts``),
@@ -475,7 +480,7 @@ def main(cfg, fit=None):
         n.penalty, n.tol, n.maxiter, n.mass_solve_tol)
     method = newton if d.newton else f"gradient descent  smoothing@{ts.velocity_smoothing_scale:.3e}"
     print(f"\n=== {method}  steps<={b.steps} chunk={b.chunk} "
-          f"tol={kwargs['tol']:.1e} stall={kwargs['stall']}"
+          f"tol={kwargs['tol']:.1e} stall={kwargs['stall']} stall-factor={kwargs['stall_factor']:g}"
           + (f"  drive: resistivity={dr.resistivity:g} h_r^2" if dr else "") + " ===", flush=True)
 
     # --- the run, in one call: before every chunk the mesh moves when a move is due and the label, the shells and
@@ -601,22 +606,17 @@ def main(cfg, fit=None):
         rb["total"] = since(t_rb)
         return state, ts
 
-    def settled(it):
-        """Whether the run may stop at the chunk boundary ``it`` on its merit, asked after the rebuild: the targets are
-        on in full, no move of the mesh and no seed happened at ``it`` or is pending, and with --iota.target the loop's
-        step at ``it`` is small, its m_out below --outer-tol (a held loop took no step and has none)."""
-        moved = bool(mm and results["mesh"]["moves"] and results["mesh"]["moves"][-1]["step"] == it)
-        seeded = bool(cfg.iota and results["iota"].get("seed_step") == it)
-        m_out = None
-        if cfg.iota:
-            last = results["iota"]["rebuilds"][-1] if results["iota"]["rebuilds"] else None
-            m_out = last["m_out"] if last is not None and last["step"] == it else None
-        outer = not cfg.iota or (m_out is not None and m_out < (b.outer_tol if b.outer_tol is not None else b.tol))
-        ok = cont["t"] >= 1.0 and not seed_pending and not moved and not seeded and outer
-        if not ok:
-            print(f"[stop] step {it}: the merit is below --tol, no stop (stage t {cont['t']:.3g}, seed pending "
-                  f"{seed_pending}, moved {moved}, seeded {seeded}, iota loop's m_out {m_out})", flush=True)
-        return ok
+    def outer(it):
+        """The outer loop's merit m_out at the chunk boundary ``it``, asked after the rebuild for the stop test there:
+        with --iota.target the m_out of the loop's step at ``it``, without it 0. None, no stop test, before the last of
+        the --budget.stages, with a seed pending, and with --iota.target where the loop took no step. At a move of the
+        mesh or a seed relax itself tests no stop, as the rebuild changed the field."""
+        if cont["t"] < 1.0 or seed_pending:
+            return None
+        if not cfg.iota:
+            return 0.0
+        last = results["iota"]["rebuilds"][-1] if results["iota"]["rebuilds"] else None
+        return last["m_out"] if last is not None and last["step"] == it else None
 
     def save(res):
         """Write the checkpoint of this step, then rewrite relax.json with the run so far."""
@@ -648,11 +648,12 @@ def main(cfg, fit=None):
 
     seed_pending = bool(cfg.iota and cfg.seed)
     res = relax(state, ts, it0=it0, on_chunk=save, rebuild=rebuild if targets or mm else None,
-                settled=settled if targets or mm else None, **kwargs)
+                outer=outer if targets or mm else None, **kwargs)
     state, it = res.state, it0 + res.steps
     # a run that stopped at a rebuild handed that boundary to save while still running
     results.update(stopping=res.checks)
-    results["summary"]["stop"] = res.stop
+    last = res.checks[-1] if res.checks else {}
+    results["summary"].update(stop=res.stop, merit=last.get("merit"), m_out=last.get("m_out"))
     if targets:
         # the end state against the targets, and what the steps removed of the energy less the targets' work
         s_q, info = label_of(state)

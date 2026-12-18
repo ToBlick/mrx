@@ -20,7 +20,7 @@ import tyro
 from mrx.flux_label import ANISOTROPY
 from mrx.paths import data_file
 from mrx.relaxation.newton import NEWTON_MASS_SOLVE_TOL, NEWTON_MAXITER, NEWTON_PENALTY, NEWTON_TOL
-from mrx.relaxation.merit import MERIT_TOL
+from mrx.relaxation.merit import MERIT_TOL, STALL_FACTOR
 from mrx.relaxation.shells import LABEL_TOL
 
 
@@ -162,15 +162,15 @@ class Newton:
 class Budget:
     """Step budget and stopping."""
     steps: Optional[int] = None
-    """The maximum number of steps. Unset, it is 100 for Newton and 2000 for gradient descent."""
+    """The maximum number of steps, a cap: the stops end a run earlier. Unset, it is 500 for Newton and 2000 for gradient descent."""
     chunk: Optional[int] = None
     """The number of steps per chunk. Diagnostics, checkpoints and the stopping test run once per chunk, and --budget.steps must be a multiple of it. Unset, it is 10 for Newton and 200 for gradient descent."""
     tol: Annotated[float, tyro.conf.arg(name="tol", prefix_name=False)] = field(default=MERIT_TOL, metadata=dict(record="tol"))
-    """Stop at the first chunk boundary at which the merit of the field is below this: m^2 = r^T D^-1 r / E, the right-hand side r of the Newton system with the targets (force, shells, slips) in its preconditioner D^-1, relative to the field energy E (mrx.relaxation.merit). The merit holds every row, so an outer loop that still moves its target keeps it up. Not at a boundary with a move of the mesh, a seed (or one pending) or before the last of the --budget.stages. 0 runs all of --budget.steps."""
+    """Stop as converged at the first stop test at which the stop merit max(m, m_out) is below this. m is the merit of the field, m^2 = r^T D^-1 r / E, the right-hand side r of the Newton system with the targets (force, shells, slips) in its preconditioner D^-1, relative to the field energy E (mrx.relaxation.merit). m_out is the size of the iota loop's step there, the change of the equilibrium its step of the current target would make in the merit's norm (mrx.relaxation.twist.outer_step_merit), 0 without --iota.target. The stop tests are the chunk boundaries after the rebuild there, not at a boundary with a move of the mesh, a seed (or one pending), before the last of the --budget.stages, or with --iota.target where the loop took no step. 0 runs all of --budget.steps."""
     stall: Annotated[int, tyro.conf.arg(name="stall", prefix_name=False)] = field(default=5, metadata=dict(record="stall"))
-    """Below the merit 1e-5 (mrx.relaxation.merit.MERIT_TOL) a run to a tighter --tol stops as stalled at the first chunk boundary at which the best merit of the last this many boundaries is above 0.9 times the best before them (mrx.relaxation.merit.stalled). 0 never stalls."""
-    outer_tol: Annotated[Optional[float], tyro.conf.arg(name="outer-tol", prefix_name=False)] = field(default=None, metadata=dict(record="outer_tol"))
-    """With --iota.target the run also needs the iota loop's next step to be small: the change of the equilibrium the step of the current target would make, in the merit's norm, m_out (mrx.relaxation.twist.outer_step_merit), below this. Unset, --tol."""
+    """The window of the stall test: the run stops as stalled at the first stop test at which the best stop merit of its last this many tests is above --stall-factor times the best of the tests before them (mrx.relaxation.merit.stalled). The tests count from the start of the run or the last move of the mesh or seed, which change the field: the stop merits before are not compared with those after. 0 never stalls."""
+    stall_factor: Annotated[float, tyro.conf.arg(name="stall-factor", prefix_name=False)] = field(default=STALL_FACTOR, metadata=dict(record="stall_factor"))
+    """The factor of the stall test: the last --stall stop tests must bring the best stop merit below this times the best before them, or the run has stalled. At 1, the default, they must set a new best."""
     stages: int = 1
     """Bring the targets (the pressure of --pressure.target, the current of --current.target, the transform of --iota.target) in over this many stages from the start field's own values, one stage per chunk boundary: the targets at stage k are (1 - t) times the start's plus t times the prescribed ones, t = k / stages. 1 puts them on at once."""
 
@@ -293,7 +293,7 @@ class RelaxConfig:
     def __post_init__(self):
         d, b = self.descent, self.budget
         # the budget's defaults depend on the method, so they are filled in here
-        steps = b.steps if b.steps is not None else (100 if d.newton else 2000)
+        steps = b.steps if b.steps is not None else (500 if d.newton else 2000)
         chunk = b.chunk if b.chunk is not None else (10 if d.newton else 200)
         object.__setattr__(self, "budget", replace(b, steps=steps, chunk=chunk))
         if chunk < 1 or steps % chunk:
@@ -319,9 +319,10 @@ class RelaxConfig:
                            resistivity=self.drive.resistivity * radial_cell_sq(seq))
 
     def relax_kwargs(self):
-        """Return the keyword arguments ``steps``, ``chunk``, ``tol`` and ``stall`` for :func:`~mrx.relaxation.loop.relax`."""
+        """Return the keyword arguments ``steps``, ``chunk``, ``tol``, ``stall`` and ``stall_factor`` for
+        :func:`~mrx.relaxation.loop.relax`."""
         b = self.budget
-        return dict(steps=b.steps, chunk=b.chunk, tol=b.tol, stall=b.stall)
+        return dict(steps=b.steps, chunk=b.chunk, tol=b.tol, stall=b.stall, stall_factor=b.stall_factor)
 
     @property
     def params(self) -> dict:
