@@ -95,6 +95,9 @@ conversions `lift`, `to_working`, `low`. A solve returns its accumulated solutio
 - `mrx/optimization/equilibrium_ad.py`: the fixed-boundary shape sensitivity with the field carried with the map,
   `shape_response` (forward) and `shape_gradient` (one `adjoint` solve, one `jax.grad`), on `rows`, the
   differentiable Newton right-hand side. float64.
+- `mrx/diagnostics/residue.py`: Greene's residue of symmetric periodic field lines, `symmetric_fixed_point`,
+  `residue`, `residue_gradient` (its derivative in the field's DoFs by the continuous sensitivity). Fields as
+  `(field, coef)` of `poincare.logical_field`, spline degree 3 or more for the derivative.
 - `seeding.py`: `energy_seed`, `parallel_seed`, `straight_field_line_angle`, `resonances`, `band_splines`. Chains
   the mesh samples (`m <= n_theta/2`, `n <= n_zeta/2` per period), profiles the splines of `shells.profile_basis`
   (`cells` = `--pressure.cells` or `profile_cells`) whose support meets the band `|x - x0| < 1/m`, without the

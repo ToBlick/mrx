@@ -46,6 +46,7 @@ documented in their source and in the concept pages.
    :caption: Diagnostics
 
    diagnostics.poincare
+   diagnostics.residue
    flux_label
    diagnostics.plotting
    diagnostics.plotstyle
