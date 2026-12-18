@@ -55,3 +55,4 @@ documented in their source and in the concept pages.
    :caption: Optimization
 
    optimization.shape_ad
+   optimization.equilibrium_ad

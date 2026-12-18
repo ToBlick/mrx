@@ -408,7 +408,7 @@ def _rows(sy, b):
 
 def _target_system(seq, B, load, a_guess, harmonic, shells, slips, kappa, mass_tol):
     """The system of :func:`target_direction` at ``B``: its operator ``A``, block-diagonal preconditioner ``P``, the
-    blocks of the right-hand side ``rhs``, the map ``velocity`` of the unknowns, their linear field change ``field``,
+    blocks of the right-hand side ``rhs``, the map ``velocity`` of the unknowns, their linear field change ``field`` and its transpose ``field_t``,
     the slips' field change ``T``, the names and sizes of the blocks, the inverses ``dinv`` of the scalar blocks and
     the spline ``atom``."""
     # Both parity views are taken from a full sequence. From a view the other one is reached through its static
@@ -446,6 +446,12 @@ def _target_system(seq, B, load, a_guess, harmonic, shells, slips, kappa, mass_t
         """The linear field change of the unknowns ``z``: that of their velocity and of their slips."""
         X = change(even.evaluate_at_quadrature(velocity(z), 2))
         return X if slips is None else X + T(z[n_a + n_h + n_c:])
+
+    def field_t(g):
+        """The transpose of ``field`` applied to the dual 2-form ``g`` of ``seq.odd``: ``Q^T g`` by the rows of the
+        velocity, ``change_t`` of the 2-form ``M_2^-1 g``, then ``T_t g`` for the slips."""
+        out = rows(change_t(seq.odd.M[2].solve(g)))
+        return jnp.concatenate(out if slips is None else out + [T_t(g)])
     if slips is None:
         def A(z):
             u_jk = even.evaluate_at_quadrature(velocity(z), 2)
@@ -475,7 +481,7 @@ def _target_system(seq, B, load, a_guess, harmonic, shells, slips, kappa, mass_t
         return jnp.concatenate(out)
     names = [("F", n_a)] + [(k, m) for k, m, on in (("H", n_h, harmonic), ("S", n_c, shells), ("Y", n_d, slips))
                             if on is not None]
-    return dict(A=A, P=P, rhs=rhs, velocity=velocity, field=field, T=T if slips is not None else None, n_a=n_a,
+    return dict(A=A, P=P, rhs=rhs, velocity=velocity, field=field, field_t=field_t, T=T if slips is not None else None, n_a=n_a,
                 n_h=n_h, n_c=n_c, blocks=names, dinv=blocks, atom=atom)
 
 
