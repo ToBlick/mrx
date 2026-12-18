@@ -364,13 +364,13 @@ def main(cfg, fit=None):
               f"(along +zeta, the means over {mu_star.size} splines of the profile space in s)", flush=True)
 
         def record_current(it, mu, info):
-            """The current's moments ``mu`` against the target's into the record."""
+            """The current's moments ``mu`` and its error against the target in A
+            (:func:`~mrx.relaxation.twist.current_error`) into the record."""
             err = current_error(mu, mu_star)
             results["current"]["rebuilds"].append(dict(step=it, label_it=info, error=err,
                                                        moments=np.asarray(mu).tolist()))
-            what = "|I - I*| / |I*|" if np.any(np.asarray(mu_star) != 0.0) else "|I| (T m, the target is zero)"
-            print(f"[current] step {it}: {what} {err:.3e} over the spline means of mu0 I, near the wall "
-                  f"{float(mu[-1]):+.4e} T m (target {float(mu_star[-1]):+.4e}), label CG {info}", flush=True)
+            print(f"[current] step {it}: |I - I*| {err:.3e} A, near the wall mu0 I {float(mu[-1]):+.4e} T m "
+                  f"(target {float(mu_star[-1]):+.4e}), label CG {info}", flush=True)
     if cfg.iota:
         # the target transform: the current target takes a Newton step on the transform's weak residual before every
         # chunk, from the current the field carries at the first, or from the start's current with --current.start
