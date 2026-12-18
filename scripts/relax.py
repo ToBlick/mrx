@@ -30,8 +30,11 @@ once), recorded under ``continuation`` in ``relax.json``.
 
 With ``--iota.target`` the relaxation ends at the rotational transform of a wout or of a VMEC input namelist with
 NCURR = 0. The transform is no control of the energy: it sets the target of the prescribed current in an outer loop.
-Before every chunk the transform's weak residual on the flux label is measured and the current target takes a Newton
-step, with its matrix from the Gauss-Newton step's response to the target (:func:`mrx.relaxation.twist.iota_newton`),
+At a chunk boundary the transform's weak residual on the flux label is measured and the current target takes a Newton
+step when the outer forcing says it is due (``--outer-forcing`` eta, :class:`mrx.relaxation.twist.OuterForcing`: after
+a step whose residual has the merit ``m_out`` the chunks run until the merit is below ``max(eta m_out, --tol)``, or
+until the merits since the step have stalled above it, the test of ``--stall`` and ``--stall-factor``). Below ``--tol``
+it steps at every boundary, as the stop tests need its ``m_out``. The Newton step has its matrix from the Gauss-Newton step's response to the target (:func:`mrx.relaxation.twist.iota_newton`),
 solved at the loop's first step and held for the run: a chord step on the exact miss, for a loop that solves for a root.
 The loop starts from the current the field carries. With ``--current.start`` it starts from ``--current.target``,
 the current the start adds, and owns it from then on: with ``--iota.target`` a current target is only the start's.
@@ -81,7 +84,7 @@ its iteration cap while the field is above the bar.
 
 Output (in ``--output.out``):
     relax.json                   The configuration (flat, plus facts of the run) under ``params``, then ``ic``,
-                                 ``iota`` (the target and before every chunk the transform's weak residual, its miss, the step and the current target), ``seed``, ``drive``, ``pressure`` (the target and before every chunk
+                                 ``iota`` (the target and at every step of the loop the transform's weak residual, its miss, the step and the current target), ``outer`` (with ``--iota.target`` per chunk boundary the merit the forcing asks, whether the step was due, and at a step its ``m_out`` and ``inner_stop``), ``seed``, ``drive``, ``pressure`` (the target and before every chunk
                                  and at the end the pressure's error against it and the target's beta), ``current``
                                  (the target's moments and before every chunk and at the end the current's), ``mesh``
                                  (the moves of the start, every move of the axis and every check without a move, the
@@ -138,16 +141,16 @@ def main(cfg, fit=None):
     from mrx.nullspace import compute_nullspaces
     from mrx.paths import compile_cache, data_file, runs_root
     from mrx.relaxation.loop import (BestState, initial_state, radial_cell_sq, read_checkpoint, read_field, relax,
-                                     write_checkpoint)
+                                     state_merit, write_checkpoint)
     from mrx.relaxation import mesh_motion
     from mrx.relaxation.mesh_motion import install_checkpoint_map, write_map
     from mrx.relaxation.physics import compute_force, pressure_values, resistive_step
     from mrx.relaxation.shells import (build_shells, label, load_target, pressure_error, profile_cells,
                                       target_beta)
     from mrx.relaxation.seeding import energy_seed
-    from mrx.relaxation.twist import (AT_TARGET, build_slips, current_error, current_on_label, current_start,
-                                      iota_newton, iota_residual, load_current_target, load_iota_target,
-                                      project_iota_target, spline_centres)
+    from mrx.relaxation.twist import (AT_TARGET, OuterForcing, build_slips, current_error, current_on_label,
+                                      current_start, iota_newton, iota_residual, load_current_target,
+                                      load_iota_target, project_iota_target, spline_centres)
     from mrx.flux_label import label_check, radius_flux
     from mrx.timings import compile_seconds, since, timed
 
@@ -317,6 +320,10 @@ def main(cfg, fit=None):
               f"{float(seq.odd.l2_norm(state.B_n - B_star, 2) / seq.odd.l2_norm(state.B_n, 2)):.3e}", flush=True)
     # --- the prescribed pressure: the shell volumes as Newton unknowns, rebuilt every chunk ---
     targets = bool(pr or cu or cfg.iota)
+    # the iota loop takes its steps when the forcing says (--outer-forcing), or when the merit has stalled above it
+    forcing = OuterForcing(b.outer_forcing, b.tol, b.stall, b.stall_factor) if cfg.iota else None
+    if forcing is not None:
+        results["outer"] = []
 
     def label_of(state):
         """``(s_q, info)``: the flux label of the field of ``state`` at the quadrature points (one label for both
@@ -372,8 +379,9 @@ def main(cfg, fit=None):
             print(f"[current] step {it}: |I - I*| {err:.3e} A, near the wall mu0 I {float(mu[-1]):+.4e} T m "
                   f"(target {float(mu_star[-1]):+.4e}), label CG {info}", flush=True)
     if cfg.iota:
-        # the target transform: the current target takes a Newton step on the transform's weak residual before every
-        # chunk, from the current the field carries at the first, or from the start's current with --current.start
+        # the target transform: the current target takes a Newton step on the transform's weak residual at the chunk
+        # boundaries at which the forcing says it is due, from the current the field carries at the first, or from the
+        # start's current with --current.start
         if cu and iota_target is None:
             iota_target = np.asarray(mu_star, dtype=np.float64)
         # the target transform projected once onto the profile space, the space of the transform the loop measures
@@ -502,7 +510,11 @@ def main(cfg, fit=None):
         updated = False
         resid = float(initial_state(state.B_n, ts).best.resid) if mm else None
         at_start = it == 0 and "start" in results.get("mesh", {})    # the vacuum of a fresh start, held
-        if mm and cfg.iota and not at_start and resid < mm.bar:
+        # the iota loop's step is due by the forcing, at the merit of the field with the targets the last chunk ran with
+        m_in = state_merit(ts, state.B_n)[0] if forcing is not None and forcing.inner_stop is not None else None
+        due = forcing is None or forcing.due(m_in)
+        m_out = None
+        if mm and cfg.iota and due and not at_start and resid < mm.bar:
             # at an equilibrium the loop reads the field before the mesh moves: the move would kick it off
             with timed(rb, "label_before_move"):
                 s_q, info = label_of(state)
@@ -512,6 +524,7 @@ def main(cfg, fit=None):
                                                             shift(cont["t"]), iota_columns)
             rb["iota_before_move"] = rec["timings"]
             record_iota(it, rec, info)
+            m_out = rec["m_out"]
             schedule["hold"], updated = False, True
         if mm:
             with timed(rb, "mesh"):
@@ -566,8 +579,9 @@ def main(cfg, fit=None):
                 todo["mu"] = mu
                 ts_ = ts_.with_slips(slips)
             if cfg.iota:
-                if updated or schedule["hold"]:
-                    # updated before the move, or held since the last move or the start until the field is below the bar
+                if updated or schedule["hold"] or not due:
+                    # updated before the move, held since the last move or the start until the field is below the
+                    # bar, or not due by the forcing
                     slips = build_slips(seq, state.B_n, T_label, jnp.asarray(iota_target, dtype=T_label.dtype))[0]
                 else:
                     slips, todo["iota_target"], todo["iota_rec"], todo["iota_columns"] = iota_newton(
@@ -597,10 +611,23 @@ def main(cfg, fit=None):
                 iota_columns = todo["iota_columns"]
                 rb["iota"] = todo["iota_rec"]["timings"]
                 record_iota(it, todo["iota_rec"], info)
+                m_out = todo["iota_rec"]["m_out"]
             elif not updated:
                 results["iota"].setdefault("held", []).append(it)
-                print(f"[iota] step {it}: target held since the last move or the start, residual "
-                      f"{schedule['resid']:.3e}", flush=True)
+                why = (f"merit {m_in:.3e} above the forcing's {forcing.inner_stop:.3e}" if not due else
+                       f"since the last move or the start, residual {schedule['resid']:.3e}")
+                print(f"[iota] step {it}: target held {why}", flush=True)
+        if forcing is not None:
+            rec_f = dict(step=it, merit_inner=m_in, due=due)
+            if due and m_in is not None and m_in > forcing.inner_stop:
+                rec_f["stalled"] = True     # due since the merits stalled above the forcing's
+            if m_out is not None:
+                why = " (stalled above the forcing's)" if rec_f.get("stalled") else ""
+                rec_f.update(m_out=m_out, inner_stop=forcing.taken(m_out))
+                print(f"[outer] step {it}: step taken at merit "
+                      f"{m_in if m_in is not None else float('nan'):.3e}{why}, m_out {m_out:.3e}, the chunks run to "
+                      f"the merit {forcing.inner_stop:.3e}", flush=True)
+            results["outer"].append(rec_f)
         # the cost of the rebuild of the label, the shells and the slips, outside the steps
         results.setdefault("rebuild_wall", []).append(time.perf_counter() - t_rebuild)
         rb["total"] = since(t_rb)
