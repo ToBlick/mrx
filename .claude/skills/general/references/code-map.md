@@ -88,7 +88,7 @@ conversions `lift`, `to_working`, `low`. A solve returns its accumulated solutio
   `loop.py`.
 - `loop.py`: `TimeStepper` (eqx.Module), `relaxation_step`, `State` (`B_n`, `warm`, `best`),
   `initial_state`, `relax(...)` = THE loop (compiled chunks via `lax.scan`, sampler per chunk),
-  `write_checkpoint` / `read_checkpoint` / `read_field` / `checkpoint_attrs`. Constants `CFL`, `SMOOTHING_C`.
+  `write_checkpoint` / `read_checkpoint` / `read_field` / `checkpoint_attrs`. Constant `CFL`.
 - `newton.py`: `second_variation`, `target_direction`, `spline_preconditioner`, the defaults `NEWTON_PENALTY`,
   `NEWTON_TOL`, `NEWTON_MAXITER`, `NEWTON_MASS_SOLVE_TOL`.
 - `seeding.py`: `energy_seed`, `parallel_seed`, `straight_field_line_angle`, `resonances`, `band_splines`. Chains
@@ -99,8 +99,7 @@ conversions `lift`, `to_working`, `low`. A solve returns its accumulated solutio
   range: warns and returns the field unseeded.
 - `initial_conditions.py`: `initial_field`, `potential_two_form`. The field is in the file's units, tesla, not
   normalised (since #58): E, F, helicity in T^2 m^3, T^2 m^1/2, T^2 m^4 per field period.
-- `config.py`: tyro dataclasses `RelaxConfig(geometry, iota, seed, descent, newton, budget, drive, pressure, current, mesh,
-  output)`.
+- `config.py`: tyro dataclasses `RelaxConfig(geometry, iota, seed, newton, budget, drive, pressure, current, mesh, output)`.
 
 ## Equilibrium input (`concepts/equilibrium_input.md`, `mrx/equilibria/`)
 

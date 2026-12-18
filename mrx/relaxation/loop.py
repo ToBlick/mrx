@@ -3,14 +3,14 @@
 Each step carries the field along a velocity ``u`` for a time ``dt``, ``dB / ds = curl E``, ``E = Pi_1(u x H)`` with
 ``H = Pi_1 B`` (:func:`mrx.relaxation.physics.induction_field`), in forward Euler substeps of at most :data:`CFL`
 logical cells. This keeps ``div B = 0`` and the helicity fixed, so only the energy
-changes. The velocity ``u`` is either a Newton direction or a smoothed Lorentz force.
+changes. The velocity ``u`` is the Gauss-Newton direction of the energy (:mod:`mrx.relaxation.newton`).
 
 A typical run builds a :class:`TimeStepper` for a sequence, makes the start state with :func:`initial_state`
 and calls :func:`relax`, which runs the steps in compiled chunks and prints diagnostics after every chunk.
 :func:`write_checkpoint` and :func:`read_checkpoint` save and restore the state for a restart.
 
-The sequence and the stepper's switches (Newton or not, resistive or not) are compiled in. Changing them
-recompiles. A new geometry or a new field on the same sequence does not.
+The sequence and the stepper's switch (resistive or not) are compiled in. Changing them recompiles. A new geometry
+or a new field on the same sequence does not.
 
 An outer loop acts between the chunks: :func:`relax` calls its ``rebuild`` before every chunk with the state and the
 step, and runs the chunk with the state and the stepper it returns. There the loop reads the field on its flux label
@@ -54,7 +54,7 @@ def radial_cell_sq(seq: DeRhamSequence) -> jnp.ndarray:
     """Return the squared physical size of a radial cell, ``h_r^2 = <g_rr>_V dr^2``.
 
     ``dr`` is the smallest radial knot spacing and ``<g_rr>_V`` the volume average of the radial metric
-    coefficient. It is the length unit of the velocity smoothing and of the resistive doses.
+    coefficient. It is the length unit of the resistive doses.
     """
     wJ = seq.quad.w * seq.jacobian_j
     return knot_spacing(seq)[0] ** 2 * jnp.sum(wJ * seq.metric_jkl[:, 0, 0]) / jnp.sum(wJ)
@@ -86,7 +86,7 @@ class WarmStarts(eqx.Module):
     """The solutions of the last step's linear solves, kept as starting guesses for the next step.
 
     ``J`` is the current, ``E = Pi_1(u x H)`` the electric field, ``a`` the vector potential of the step's direction,
-    ``a_F`` the vector potential of the force (the same as ``a`` for gradient descent), ``A`` the vector potential
+    ``a_F`` the vector potential of the force, ``A`` the vector potential
     of the helicity (updated only when diagnostics are sampled) and ``resistive_a`` the 1-form whose curl was the
     last resistive increment.
     """
@@ -122,8 +122,7 @@ class Direction(NamedTuple):
     includes, ``dB_slip`` the slips' field change per unit ``dt`` (zero without slips) and ``slip`` the slips' ``d``
     (None without slips). Where the flows hold the harmonic field ``h``, ``F_h`` is the norm of the force's harmonic
     part and ``c_h`` that of the harmonic part ``c h`` of ``u``. ``rows`` are the blocks of the Newton system's
-    right-hand side's squared norm in its preconditioner (:func:`mrx.relaxation.newton.target_rows`), ``None`` for
-    gradient descent."""
+    right-hand side's squared norm in its preconditioner (:func:`mrx.relaxation.newton.target_rows`)."""
     u: jnp.ndarray
     u_jk: jnp.ndarray
     Mu: jnp.ndarray
@@ -145,9 +144,6 @@ class Direction(NamedTuple):
 
 #: The largest number of logical cells a substep of a step crosses.
 CFL = 0.5
-#: The velocity smoothing scale in squared radial cells, ``mu = SMOOTHING_C h_r^2`` (:func:`radial_cell_sq`).
-#: It damps the shortest radial mode (two cells) by ``1 / (1 + SMOOTHING_C pi^2)`` on any mesh.
-SMOOTHING_C = 0.075
 
 
 class TimeStepper(eqx.Module):
@@ -157,21 +153,19 @@ class TimeStepper(eqx.Module):
     :func:`mrx.relaxation.physics.induction_field`) computed from a vector potential
     ``a`` (one 1-form stiffness solve, ``S_1 a = curl^T (J x H)``) and the harmonic 2-forms ``h``, with no pressure
     solve.
-    With ``newton=True`` the velocity ``u`` is the Gauss-Newton direction ``curl a + c h``
+    The velocity ``u`` is the Gauss-Newton direction ``curl a + c h``
     (:func:`mrx.relaxation.newton.target_direction`), with ``c`` the amplitude of the harmonic flow, controlled by
     ``newton_penalty``, ``newton_tol``, ``newton_maxiter`` and ``newton_mass_solve_tol``, the tolerance of the mass
     solves inside its operator. With stellarator symmetry the flows hold no ``h`` and the direction is ``curl a``
     alone.
-    Otherwise ``u`` is the smoothed force ``(M_2 + mu L_2)^-1 M_2 F`` with ``mu = SMOOTHING_C h_r^2``, where ``M_2`` is the
-    2-form mass matrix and ``L_2`` the 2-form Laplacian. The step length ``dt`` minimises the energy along the increment
-    ``curl Pi_1(u x H_n)``, for Newton at most 1, the full Newton step. The field is carried for that time by
-    ``dB / ds = curl Pi_1(u x H)`` with ``u`` held, in the fewest forward Euler substeps of equal length that cross at most
-    :data:`CFL` logical cells each, one mass solve per substep. The step is a descent that the next Newton step
+    The step length ``dt`` minimises the energy along the increment ``curl Pi_1(u x H_n)``, at most 1, the full
+    Newton step. The field is carried for that time by ``dB / ds = curl Pi_1(u x H)`` with ``u`` held, in the fewest
+    forward Euler substeps of equal length that cross at most :data:`CFL` logical cells each, one mass solve per
+    substep. The step is a descent that the next Newton step
     corrects, so the first-order substeps suffice, while the cap of a single step on the CFL limit held back many
     early steps (25 of 33 on W7-X, 47 of 68 on li383, 2026-11-19).
     The step ``dt u`` does not depend on the scale of ``B``. The Newton direction is a displacement and its ``dt``
-    a number. The smoothed force scales as ``|B|^2``, so the ``dt`` of gradient descent scales as ``|B|^-2``
-    (m^2 / T^2 for a field in tesla).
+    a number.
 
     A nonzero ``resistivity`` (the dose ``eta dt`` per step, a length squared) adds a
     :func:`~mrx.relaxation.physics.resistive_step` towards ``resistive_reference`` after every ideal step.
@@ -185,14 +179,12 @@ class TimeStepper(eqx.Module):
     The remaining fields are computed from the sequence at construction and should not be passed.
     """
     seq: DeRhamSequence
-    newton: bool = False
     newton_penalty: float = NEWTON_PENALTY
     newton_tol: float = NEWTON_TOL
     newton_maxiter: int = NEWTON_MAXITER
     newton_mass_solve_tol: float = eqx.field(static=True, default=NEWTON_MASS_SOLVE_TOL)
     resistivity: float = 0.0
     resistive_reference: Optional[jnp.ndarray] = None
-    velocity_smoothing_scale: jnp.ndarray = None
     cfl_weights: jnp.ndarray = None
     harmonic: jnp.ndarray = None
     harmonic_norm_sq: jnp.ndarray = None
@@ -201,8 +193,6 @@ class TimeStepper(eqx.Module):
     slips: Optional[Slips] = None
 
     def __post_init__(self):
-        if (self.shells is not None or self.slips is not None) and not self.newton:
-            raise ValueError("the shell volumes and the slips are unknowns of the Newton step (newton=True)")
         # with stellarator symmetry the harmonic form is odd and the force even, so this is empty
         even = self.seq.even
         hs = even.nullspace(2)
@@ -211,8 +201,6 @@ class TimeStepper(eqx.Module):
         if bool((self.harmonic_norm_sq <= 0).any()):
             raise ValueError("the harmonic 2-forms of the sequence are zero: run mrx.nullspace.compute_nullspaces "
                              "before building the TimeStepper")
-        # device scalars, not Python floats: a new geometry's h_r must not recompile the chunk
-        self.velocity_smoothing_scale = SMOOTHING_C * radial_cell_sq(self.seq)
         self.resistive = bool(self.resistivity != 0)
         self.resistivity = jnp.asarray(self.resistivity, dtype=float)
         self.cfl_weights = logical_cfl_weights(self.seq)
@@ -256,33 +244,19 @@ class TimeStepper(eqx.Module):
         F = seq.G[1] @ a + ch
         return F, seq.M[2] @ F, a
 
-    def _smooth(self, F: jnp.ndarray, a: jnp.ndarray) -> jnp.ndarray:
-        """The smoothed force ``(M_2 + mu L_2)^-1 M_2 F`` of the force ``F = curl a + c h`` of :meth:`_force`.
-
-        Smoothing ``a`` with ``(M_1 + mu L_1)^-1 M_1`` and taking the curl equals smoothing ``curl a``, the
-        harmonic part is unchanged, and ``(M + mu L)^-1`` and ``(M + mu S)^-1`` differ by an exact form, which the
-        curl removes: one solve.
-        """
-        seq = self.seq.even
-        a_s = seq.shifted_stiffness(1, self.velocity_smoothing_scale).solve(seq.M[1] @ a, guess=a)
-        return F + seq.G[1] @ (a_s - a)
-
     def _direction(self, B: jnp.ndarray, w: WarmStarts) -> Direction:
         """The direction of the step at ``B``, every Krylov solve warm-started from ``w``."""
         seq = self.seq
         odd, even = seq.odd, seq.even
-        work, dB_slip, d, c_h, rows = 0.0, None, None, None, None
+        work = 0.0
         harmonic = self.harmonic_flows
         J, JxB_dual = self._lorentz(B, w.J)
         F, MF, a_F = self._force(JxB_dual, w.a_F)
-        if self.newton:
-            # the Newton system sees the force through curl^T, which annihilates its gradient part exactly, and
-            # through the harmonic rows, so it takes the unprojected load
-            u, a, newton_it, c_h, c, d, dB_slip, rows = target_direction(
-                seq, B, JxB_dual, w.a, harmonic, self.shells, self.slips, self.newton_penalty, self.newton_tol,
-                self.newton_maxiter, self.newton_mass_solve_tol)
-        else:
-            u, a, newton_it = self._smooth(F, a_F), a_F, jnp.int32(0)    # u the smoothed force
+        # the Newton system sees the force through curl^T, which annihilates its gradient part exactly, and through
+        # the harmonic rows, so it takes the unprojected load
+        u, a, newton_it, c_h, c, d, dB_slip, rows = target_direction(
+            seq, B, JxB_dual, w.a, harmonic, self.shells, self.slips, self.newton_penalty, self.newton_tol,
+            self.newton_maxiter, self.newton_mass_solve_tol)
         Mu = even.M[2] @ u
         if self.shells is None and self.slips is None:
             slope = F @ Mu
@@ -299,7 +273,7 @@ class TimeStepper(eqx.Module):
         u_jk = even.evaluate_at_quadrature(u, 2)
         cfl_max = jnp.max(jnp.abs(u_jk) * self.cfl_weights)
         F_h = c_h_norm = 0.0
-        if self.newton and harmonic is not None:
+        if harmonic is not None:
             # the M-norms of the harmonic parts, the forms being M-orthogonal
             F_h = jnp.linalg.norm((harmonic @ JxB_dual) / jnp.sqrt(self.harmonic_norm_sq))
             c_h_norm = jnp.linalg.norm(c_h * jnp.sqrt(self.harmonic_norm_sq))
@@ -314,7 +288,7 @@ class TimeStepper(eqx.Module):
         ``work`` (the targets' work over the step, ``dt int p* div u dV`` and ``dt d . g``), and with slips ``slip``,
         the slips ``dt d`` the step took. Where the Newton step has the harmonic flow as an unknown, ``F_h`` is the
         norm of the harmonic part of the force, a part of ``F``, and ``c_h`` the norm of the harmonic displacement
-        ``dt c h`` the step took. A Newton step also gives ``merit``, the merit of ``B_n``
+        ``dt c h`` the step took. Every step also gives ``merit``, the merit of ``B_n``
         (:mod:`mrx.relaxation.merit`), and ``merit_<block>`` for each block of the Newton system (``F`` the force,
         ``H`` the harmonic amplitudes, ``S`` the shells, ``Y`` the slips), its part of ``merit^2``.
 
@@ -331,10 +305,8 @@ class TimeStepper(eqx.Module):
             dB = odd.G[1] @ E
             first = k == 0
             star = d.slope / odd.l2_norm_sq(dB + d.dB_slip, 2)
-            # a non-positive dt* is no step: a negative one would climb the energy
-            length = jnp.maximum(star, 0.0)
-            if self.newton:
-                length = jnp.minimum(length, 1.0)          # the full Newton step
+            # a non-positive dt* is no step: a negative one would climb the energy, and 1 is the full Newton step
+            length = jnp.clip(star, 0.0, 1.0)
             dt = jnp.where(first, length, dt)
             n = jnp.where(first, jnp.maximum(jnp.ceil(length * d.cfl_max / CFL), 1.0), n)
             return (k + 1, B + (dt / n) * dB, E, jnp.where(first, E, E0), dt, jnp.where(first, star, dt_star), n)
@@ -354,11 +326,10 @@ class TimeStepper(eqx.Module):
             scalars["work"] = dt * d.work
         if self.slips is not None:
             scalars["slip"] = dt * d.slip
-        if self.newton and self.harmonic_flows is not None:
+        if self.harmonic_flows is not None:
             scalars.update(F_h=d.F_h, c_h=dt * d.c_h)
-        if d.rows is not None:
-            m, shares = merit(d.rows, 0.5 * odd.l2_norm_sq(state.B_n, 2))
-            scalars.update(merit=m, **{f"merit_{k}": v for k, v in shares.items()})
+        m, shares = merit(d.rows, 0.5 * odd.l2_norm_sq(state.B_n, 2))
+        scalars.update(merit=m, **{f"merit_{k}": v for k, v in shares.items()})
         return B_new, warm, scalars
 
 
@@ -744,9 +715,9 @@ def relax(state: State, ts: TimeStepper, steps: int, chunk: int = 500, it0: int 
                   f"dH/|H_0|={(scalars['helicity'] - h0) / abs(h0):+.3e}  dt={ch['dt'].mean():+.3e}  "
                   f"cos min={np.nanmin(cos):+.4f}  divB={ch['div'].max():.2e}  "
                   f"[{wall:.0f}s steps +{t_out:.0f}s other]"
-                  + (f"\n           newton: MINRES it mean {np.abs(ch['newton_it']).mean():.0f} max "
-                     f"{np.abs(ch['newton_it']).max()}, unconverged {int((ch['newton_it'] < 0).sum())}, "
-                     f"dt* mean {ch['dt_star'].mean():.3e}" if ts.newton else "")
+                  + f"\n           newton: MINRES it mean {np.abs(ch['newton_it']).mean():.0f} max "
+                    f"{np.abs(ch['newton_it']).max()}, unconverged {int((ch['newton_it'] < 0).sum())}, "
+                    f"dt* mean {ch['dt_star'].mean():.3e}"
                   + (f"\n           resistive: eps {ts.resistivity:.3e} per step, CG it mean "
                      f"{np.abs(ch['res_it']).mean():.0f} max {np.abs(ch['res_it']).max()}, "
                      f"||delta||/||B|| mean {ch['res_moved'].mean():.2e}" if ts.resistive else ""),
@@ -804,15 +775,13 @@ def print_summary(res: RelaxResult, ts: TimeStepper) -> None:
     taken = dts * np.array(tr["cfl"])
     sub = np.array(tr["substeps"])
     # the only cap of a step is the full Newton step
-    newton_bound = f"Newton length bound on {int((dts < dt_star).sum())}/{n},  " if ts.newton else ""
-    print(f"    {newton_bound}dt/dt* min {(dts / dt_star).min():.3f} mean {(dts / dt_star).mean():.3f},  "
-          f"cells crossed per step max {taken.max():.2f},  substeps of at most {CFL} cells mean {sub.mean():.1f} "
-          f"max {sub.max()}")
-    if ts.newton:
-        nit = np.abs(np.array(tr["newton_it"]))
-        print(f"    newton: MINRES iterations mean {nit.mean():.1f}  max {nit.max()}  "
-              f"unconverged on {int((np.array(tr['newton_it']) < 0).sum())}/{n} steps,  "
-              f"dt* mean {dt_star.mean():.3e}", flush=True)
+    print(f"    Newton length bound on {int((dts < dt_star).sum())}/{n},  dt/dt* min {(dts / dt_star).min():.3f} "
+          f"mean {(dts / dt_star).mean():.3f},  cells crossed per step max {taken.max():.2f},  substeps of at most "
+          f"{CFL} cells mean {sub.mean():.1f} max {sub.max()}")
+    nit = np.abs(np.array(tr["newton_it"]))
+    print(f"    newton: MINRES iterations mean {nit.mean():.1f}  max {nit.max()}  "
+          f"unconverged on {int((np.array(tr['newton_it']) < 0).sum())}/{n} steps,  "
+          f"dt* mean {dt_star.mean():.3e}", flush=True)
     if "F_h" in tr:
         F_h = np.array(tr["F_h"])
         print(f"    harmonic part of the force {F_h[0]:.3e} -> {F_h[-1]:.3e} ({F_h[-1] / tr['F'][-1]:.2e} of the "

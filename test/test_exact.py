@@ -139,7 +139,7 @@ def test_newton_returns_to_the_discrete_equilibrium(eq, seq, b0):
         return jnp.array([0.0, 0.0, x[0] * (1.0 - x[0] ** 2) * jnp.cos(t - 2 * jnp.pi * x[2])])
     curl = odd.G[1] @ odd.interpolate(jax.jit(A), 1)
     B = b0 + PERTURBATION * curl * odd.l2_norm(b0, 2) / odd.l2_norm(curl, 2)
-    ts = TimeStepper(seq=seq, newton=True)
+    ts = TimeStepper(seq=seq)
     res = relax(initial_state(B, ts), ts, steps=STEPS, chunk=STEPS, verbose=False)
     resid = _descends(res, 1e3 * eps() ** 2)
     start, perturbed, end = field_error(eq, seq, b0), field_error(eq, seq, B), field_error(eq, seq, res.state.B_n)
@@ -159,7 +159,7 @@ def test_the_exact_targets_are_a_fixed_point(eq, seq, b0):
     the projected transform within :data:`TARGET_BANDS` and as close to the exact field as the projection, within 1.1
     times the error of ``b0``. Every step's merit is in the trace with its blocks."""
     _float64_only()
-    ts = TimeStepper(seq=seq, newton=True)
+    ts = TimeStepper(seq=seq)
     p_star = _p_star(eq)
     _, T0, _ = label(seq, b0, ANISOTROPY)
     target = [np.asarray(current_on_label(seq, b0, T0, profile_cells(seq)), dtype=np.float64)]

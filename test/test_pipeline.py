@@ -66,7 +66,7 @@ def test_the_pipeline_ends_at_the_exact_equilibrium(eq, seq, b0, files, minor):
         B0 = eq.start(seq)
         iota_m, a_m, R_m = label_condition(seq, seq.odd.evaluate_at_quadrature(B0, 2))
         margin = (iota_m * a_m / R_m) ** 2 / ANISOTROPY
-        ts = TimeStepper(seq=seq, newton=True)
+        ts = TimeStepper(seq=seq)
         p_star = lambda s: jnp.asarray(eq.mu0_p_of_s(np.asarray(s)))   # noqa: E731
         loop = dict(target=None, moves=[], columns=None)
 
@@ -77,7 +77,7 @@ def test_the_pipeline_ends_at_the_exact_equilibrium(eq, seq, b0, files, minor):
                 if float(np.max(np.linalg.norm(d, axis=1))) / h1 > MOVE_TOL:
                     B, rec = mm.axis_move(seq, state.B_n)
                     loop["moves"].append(dict(step=it, cells=rec["axis_cells"]))
-                    ts = TimeStepper(seq=seq, newton=True)
+                    ts = TimeStepper(seq=seq)
                     state = initial_state(B, ts, step=it)
             s_q, T, _ = label(seq, state.B_n, ANISOTROPY)
             shells, _ = build_shells(seq, state.B_n, s_q, p_star(s_q), ts.newton_penalty, ts.newton_mass_solve_tol,

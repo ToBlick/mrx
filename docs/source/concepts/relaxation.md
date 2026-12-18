@@ -27,29 +27,21 @@ route, the k = 3 Hodge split, which also gives the strong pressure `p`. The rela
 
 ## 2. The step
 
-`TimeStepper(seq, newton, newton_penalty, newton_tol, newton_maxiter, newton_mass_solve_tol, resistivity,
+`TimeStepper(seq, newton_penalty, newton_tol, newton_maxiter, newton_mass_solve_tol, resistivity,
 resistive_reference, shells, slips)`
 is an `eqx.Module` (`ts.with_reference(B)` sets the reference of the drive, `ts.with_shells(shells)` and
 `ts.with_slips(slips)` the targets' unknowns of the Newton step). `relaxation_step(state)` carries
 the field along a fixed velocity `u` for a time `dt`, `dB/ds = curl E`, `E = Pi_1(u x H)`, and returns `B_{n+1}`, the warm
 starts of the next step and the step's scalars:
 
-1. **Direction** `u`. With `newton`, the Newton direction (below). Without,
-   the smoothed force,
-   `u = curl (M_1 + mu L_1)^{-1} M_1 a = (M_2 + mu L_2)^{-1} M_2 F`, with
-   `mu = SMOOTHING_C h_r^2` (`h_r^2` = `radial_cell_sq(seq)`, the squared
-   physical radial cell). The smoothing damps the radial two-cell mode on
-   any mesh and commutes with the divergence. Only the curl enters, and
-   `(M_1 + mu L_1)^{-1}` and `(M_1 + mu S_1)^{-1}` differ by an exact form,
-   so it is one solve of `M_1 + mu S_1`
-   (`seq.shifted_stiffness(1, mu).solve(...)`).
+1. **Direction** `u`, the Newton direction (below).
 2. **Electric field** `E = M_1^{-1} load(u x H)`, one k = 1 mass solve and one free k = 1 mass solve
    for `H`.
 3. **Increment** `dB = G_1 E`, the topological curl: `div B` is conserved
    exactly and the helicity to the solves.
 4. **Step size**. `dt_star = <F, u>_M / ||dB||^2_M` minimises the energy
-   along the increment, and `dt = dt_star`, with Newton at most 1, the full
-   Newton step. There is no CFL cap on the step.
+   along the increment, and `dt = dt_star`, at most 1, the full Newton
+   step. There is no CFL cap on the step.
 5. **Substeps**. The field is carried for `dt` in the fewest forward-Euler
    substeps of equal length that cross at most `CFL` = 0.5 logical cells
    each (`dt cfl_max / CFL` of them, `cfl_max` the largest logical CFL number
@@ -239,8 +231,7 @@ through a section `zeta = const` is the file's toroidal flux. The norms
 integrate over one field period, so the energy `E` is in T^2 m^3 (`mu_0`
 times the energy in joules), the force norm `||F||_M` in T^2 m^1/2 and the
 helicity in T^2 m^4. The step `dt u` does not depend on the field's scale.
-The Newton `dt` is a number, the `dt` of gradient descent scales as
-`|B|^-2`. The force residual `resid`, the relative energy and helicity
+The Newton `dt` is a number. The force residual `resid`, the relative energy and helicity
 changes, the seed amplitudes and the iteration counts are
 ratios and do not depend on it. A run from the field times any factor is
 the same run up to round-off.

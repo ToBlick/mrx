@@ -7,8 +7,8 @@ with ``x`` in the L2 norm of its degree. The cases are every solve of :mod:`mrx.
 - ``L[k].solve`` with ``part="full"`` (k = 0..3), ``"coexact"`` (k = 0..2) and ``"exact"`` (k = 1..3).
 - ``S[k].solve``, which recovers ``G_k x`` only (k = 1, 2).
 - ``shifted(k, eps).solve`` (k = 0..3) and ``shifted_stiffness(k, eps).solve`` (k = 1, 2), which recovers
-  ``G_k x`` for any right-hand side, at the ``eps`` of the velocity smoothing. The 1-form solves also at
-  ``eps = 1``, where the two-solve split of PR #33 did not converge.
+  ``G_k x`` for any right-hand side, at the ``eps`` of a resistive dose of one radial cell squared. The 1-form solves
+  also at ``eps = 1``, where the two-solve split of PR #33 did not converge.
 - ``leray(v, k)`` for k = 1, 2: the divergence-free part of ``v`` plus a gradient is that part.
 
 A co-exact solution is ``x_c = M_k^{-1} G_k^T w`` and an exact one ``x_e = G_{k-1} c``. Both are orthogonal to
@@ -34,7 +34,7 @@ import pytest
 
 import mrx
 from mrx.precision import lift
-from mrx.relaxation.loop import SMOOTHING_C, radial_cell_sq
+from mrx.relaxation.loop import radial_cell_sq
 from mrx.solvers import minres, preconditioned_cg
 
 #: The relative error of a round trip, in units of seq.tol: at most 125 (L[2] coexact on shearedE), and for the exact
@@ -57,7 +57,7 @@ def test_every_solve_inverts_its_operator(seq):
     """Each solve recovers the solution its right-hand side was made from, to a multiple of ``seq.tol``."""
     rng = np.random.default_rng(0)
     odd, even = seq.odd, seq.even
-    smoothing = SMOOTHING_C * radial_cell_sq(seq)
+    dose = radial_cell_sq(seq)
 
     def rand(space, k):
         return jnp.asarray(rng.standard_normal(space.n(k)))
@@ -89,7 +89,7 @@ def test_every_solve_inverts_its_operator(seq):
     for k in (1, 2):
         add(f"S[{k}]", odd, k + 1, x_c[k], odd.S[k].solve(odd.S[k] @ lift(x_c[k]), return_info=True),
             apply=odd.G[k])
-    for k, eps in [(k, smoothing) for k in range(4)] + [(1, jnp.asarray(1.0))]:
+    for k, eps in [(k, dose) for k in range(4)] + [(1, jnp.asarray(1.0))]:
         x, at = x_full[k], f"eps {float(eps):.0e}"
         b = odd.M[k] @ lift(x) + (odd.L[k] @ lift(x)) * eps
         add(f"shifted[{k}], {at}", odd, k, x, odd.shifted(k, eps).solve(b, return_info=True))

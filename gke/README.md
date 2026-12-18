@@ -89,12 +89,12 @@ make deploy
 Other cases:
 
 ```bash
-ARGS="--geometry.path data/wout_li383_1.4m.nc --geometry.resolution 32 44 20 --descent.method newton --budget.steps 20" make deploy
+ARGS="--geometry.path data/wout_li383_1.4m.nc --geometry.resolution 32 44 20 --budget.steps 20" make deploy
 SCRIPT="scripts/your_script.py" OUTSUB=my-run ARGS="--out /gcs/outputs/my-run" make deploy   # another script: it must write under /gcs/outputs/
 make run                                                    # run again with your last build
 FOLLOW=0 make run                                           # submit and return; follow with make status / make logs
 TPU_GEN=v5p make run                                        # this job on the v5p cluster (when both are set up)
-SHARDED_ARGS="--modes shard_map --resolution 32 44 20 --methods newton" make deploy-sharded
+SHARDED_ARGS="--modes shard_map --resolution 32 44 20" make deploy-sharded
 ```
 
 ### Several `relax.py` runs on one node (`RUNS`)
@@ -103,7 +103,7 @@ SHARDED_ARGS="--modes shard_map --resolution 32 44 20 --methods newton" make dep
 
 ```bash
 RUNS="--geometry.resolution 12 20 12; --geometry.resolution 12 24 12; --geometry.resolution 16 20 12; --geometry.resolution 16 24 12" make deploy
-RUNS="--descent.method newton; --descent.method gradient --budget.steps 400" make run
+RUNS="--newton.tol 0.1; --newton.tol 0.05" make run
 ```
 
 * Each run gets its own chip (`TPU_VISIBLE_CHIPS`) and its own output directory, `outputs/<job>/run-1/` to `run-4/`, with `relax.py`'s usual `relax.json` and checkpoints. Log lines start with `[run <n>]`. Tested on v6e and v5p.
