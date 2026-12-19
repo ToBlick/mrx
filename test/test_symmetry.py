@@ -20,7 +20,7 @@ from mrx.relaxation.initial_conditions import potential_two_form, toroidal_flux
 from mrx.relaxation.loop import TimeStepper, initial_state
 from mrx.relaxation.newton import NEWTON_MASS_SOLVE_TOL, NEWTON_PENALTY
 from mrx.relaxation.physics import compute_force, compute_helicity
-from mrx.relaxation.seeding import parallel_seed
+from mrx.relaxation.seeding import parallel_seed, straight_field_line_angle
 from mrx.relaxation.shells import build_shells, label, pressure_error, profile_cells
 from mrx.relaxation.twist import build_slips, current_on_label, iota_residual, slip_transform
 from test.conftest import SHEARED_NS, energy_derivatives
@@ -72,10 +72,12 @@ def _functionals(eq, seq):
     B1, _ = mm.transfer(seq, B, mm.moved(seq.map, mm.tangent(seq, mm.axis_step(seq, d))))
     out["transfer_energy"] = 0.5 * float(odd.l2_norm_sq(B1, 2))
     out["transfer_flux"] = float(toroidal_flux(seq, B1))
-    r = seq.quad.x[:, 0]
-    dB = parallel_seed(seq, B, 3, 2, r ** 2 * (1.0 - r) ** 2)
+    r, x = seq.quad.x[:, 0], seq.quad.x
+    dB = parallel_seed(seq, B, 2 * jnp.pi * (3 * x[:, 1] - 2 * x[:, 2]), r ** 2 * (1.0 - r) ** 2)
     out["seed_model"] = np.array([float(B @ (odd.M[2] @ dB)), float(dB @ (odd.M[2] @ dB))])
     out["seed_energy"] = 0.5 * float(odd.l2_norm_sq(B + dB, 2))
+    lam, _ = straight_field_line_angle(seq, odd.evaluate_at_quadrature(B, 2), eq.iota(np.asarray(s_q)))
+    out["angle"] = float(odd.free.l2_norm(lam, 0))
     # the negative control: |B|^2 sin(2 pi (theta - zeta)) is odd under the reflection, its integral over the period
     # is zero
     Bq = odd.evaluate_at_quadrature(B, 2)

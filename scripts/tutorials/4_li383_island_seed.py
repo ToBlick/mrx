@@ -3,14 +3,16 @@
 Tutorial 3 relaxed the equilibrium field of li383 with Newton to a state with nested surfaces up to grid-scale
 effects. We now open islands in that field. 
 
-Every resonance ``iota = nfp n / m`` inside the iota range of the field gets an island seed
-``dB = curl(A B / |B|)`` with ``A = a(r) cos(2 pi (m theta - n zeta))``. The radial profile ``a(r)`` is free
-in the spline basis of the mesh near the resonant radius, and the amplitudes of all chains are determined by
-least energy (``mrx.relaxation.seeding.energy_seed``).
+Every resonance ``iota = nfp n / m`` inside the iota range of the field that the mesh samples gets an island seed
+``dB = curl(A B / |B|)`` with ``A = a(x) cos(2 pi (m theta* - n zeta))``, ``x = sqrt(s)`` the flux label of the field
+and ``theta*`` its straight-field-line angle. The profile ``a`` is free in the splines in ``s`` of the profile
+space of the pressure and current targets whose support meets the band ``|x - x0| < 1 / m`` around the resonant
+surface ``x0``, and the amplitudes of all chains are determined by least
+energy (``mrx.relaxation.seeding.energy_seed``).
 
-The criterion can also be overriden. Name the chains by their rotational transforms (``--iotas 0.5``) and, 
-optionally, give their amplitudes (``--amplitudes 3e-3``), which then replace those of the criterion 
-(``--amplitudes None`` keeps the criterion's amplitudes for the named chains). 
+The criterion can also be overriden. Name the chains by their rotational transforms (``--iotas 0.5``) and,
+optionally, give their resonant amplitudes (``--amplitudes 3e-3``): each chain then gets the seed of least energy
+with that amplitude (``--amplitudes None`` keeps the criterion's amplitudes for the named chains).
 
 The tutorial draws Poincare sections of the unseeded minimal force state and both seeded fields, with ``--lines`` 
 field lines (160 by default, the paper's li383 figures trace 320 for 600 periods) each traced for ``--periods`` field periods (400 by default). It then relaxes the 
@@ -54,7 +56,7 @@ class Options:
     iotas: tuple[float, ...] = (0.5,)
     """The chains seeded by hand, by their rotational transforms nfp n / m."""
     amplitudes: Optional[tuple[float, ...]] = (3e-3,)
-    """One signed amplitude per --iotas value, the resonant normal field |dB^r| / |B^zeta| at the chain. None takes the amplitudes of the energy criterion, restricted to those chains."""
+    """One signed amplitude per --iotas value, the resonant amplitude dBr of the chain (mrx.relaxation.seeding). None takes the amplitudes of the energy criterion, restricted to those chains."""
     scale: float = 1.0
     """The factor applied to the automatic seed."""
     budget: Budget = Budget(steps=5, chunk=5, tol=0.0)
@@ -79,7 +81,7 @@ from mrx.nullspace import compute_nullspaces
 from mrx.diagnostics.plotting import trace_and_plot
 from mrx.diagnostics.poincare import locked_width
 from mrx.relaxation.config import RelaxConfig, Seed
-from mrx.relaxation.loop import initial_state, radial_cell_sq, read_field, relax, save_run, write_checkpoint
+from mrx.relaxation.loop import initial_state, knot_spacing, read_field, relax, save_run, write_checkpoint
 from mrx.relaxation.seeding import energy_seed
 
 
@@ -90,7 +92,7 @@ mesh = f"{geometry.resolution} p={geometry.spline_degree}"
 print("[seq] building the de Rham sequence: the map, the operators and the preconditioners", flush=True)
 seq = geometry.build()
 compute_nullspaces(seq)
-h_r_sq = radial_cell_sq(seq)
+h_r = float(knot_spacing(seq)[0])        # the radial cell in the logical radius, the unit of the widths w in x
 nfp = seq.nfp
 
 # %%
@@ -106,7 +108,6 @@ print(f"[floor] warm-started from {ckpts[-1]}")
 # amplitudes of least energy. energy_seed prints the chains it finds and the
 # joint optimum.
 def report(rows, what):
-    h_r = float(np.sqrt(h_r_sq))
     print(f"[{what}] {len(rows)} chain(s) seeded:")
     print(f"  {'chain':>7}  {'iota':>7}  {'x_mn':>6}  {'|diota/dx|':>10}  {'amplitude dBr':>13}  "
           f"{'width w':>8}  {'w / h_r':>7}")
