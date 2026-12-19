@@ -32,7 +32,7 @@ def potential_d(seq, atom, a):
     """``a^T D a`` for the potential ``a`` of a step, the force block of the merit's ``D``: the inverse of the spline atom
     ``atom`` of the Gauss-Newton operator, applied by conjugate gradients on it to :data:`STEP_NORM_TOL`. The atom is
     SPD. The size of a step ``z`` in the merit's norm is ``z^T D z / E``, the norm of an outer loop's step
-    (:func:`mrx.relaxation.newton.target_step`)."""
+    (:func:`mrx.relaxation.newton.sensitivities`)."""
     w, _ = cg(lambda x: atom(seq.even, x), a, tol=STEP_NORM_TOL, maxiter=STEP_NORM_MAXITER)
     return a @ w
 

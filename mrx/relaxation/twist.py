@@ -379,20 +379,31 @@ def slip_transform(residual, B, change, n):
                      for j in range(n)], 1)
 
 
-def _slip_solve(ts, B, load, shells, slips):
-    """The slips of the Gauss-Newton direction of the stepper ``ts`` (its harmonic flows and Newton settings) at the
-    field ``B`` for the force ``load``, the ``shells`` and the ``slips``, and the signed MINRES count."""
-    from mrx.relaxation.newton import target_direction
-    out = target_direction(ts.seq, B, load, jnp.zeros(ts.seq.even.n(1), B.dtype), ts.harmonic_flows, shells, slips,
-                           ts.newton_penalty, ts.newton_tol, ts.newton_maxiter, ts.newton_mass_solve_tol)
-    return out[5], out[2]
-
-
 @eqx.filter_jit
 def _direction_slips(ts, B, slips):
     """``(d, info)``: the slips ``d`` of the Gauss-Newton direction of the stepper ``ts`` (its shells too) with the
     ``slips`` at the field ``B``, and the signed MINRES count."""
-    return _slip_solve(ts, B, ts._lorentz(B, None)[1], ts.shells, slips)
+    from mrx.relaxation.newton import target_direction
+    out = target_direction(ts.seq, B, ts._lorentz(B, None)[1], jnp.zeros(ts.seq.even.n(1), B.dtype),
+                           ts.harmonic_flows, ts.shells, slips, ts.newton_penalty, ts.newton_tol, ts.newton_maxiter,
+                           ts.newton_mass_solve_tol)
+    return out[5], out[2]
+
+
+def _target_columns(ts, B, slips, Q):
+    """The sensitivity solves of the stepper ``ts`` (its harmonic flows, shells and Newton settings) at the field ``B``
+    with the ``slips`` along the changes of the current target's moments in the rows of ``Q``: the slip rows' right-hand
+    side ``-Z q`` and zero elsewhere (:func:`mrx.relaxation.newton.sensitivities`)."""
+    from mrx.relaxation.newton import SENSITIVITY_TOL, sensitivities
+    seq = ts.seq
+    n = seq.even.n(1)                       # the rows of the potential, the harmonic flows and the shells
+    if ts.harmonic_flows is not None:
+        n += ts.harmonic_flows.shape[0]
+    if ts.shells is not None:
+        n += ts.shells.g_p.size
+    r = jnp.concatenate([jnp.zeros((Q.shape[0], n), B.dtype), -jnp.sum(seq.quad.w_z) * Q.astype(B.dtype)], axis=1)
+    return sensitivities(seq, B, r, ts.harmonic_flows, ts.shells, slips, ts.newton_penalty, SENSITIVITY_TOL,
+                         ts.newton_maxiter, ts.newton_mass_solve_tol)
 
 
 @eqx.filter_jit
@@ -400,38 +411,26 @@ def _slip_columns(ts, B, slips):
     """``(C, info)``: ``C`` ``(L, L)``, the slips of the derivatives of the Gauss-Newton direction of the stepper
     ``ts`` at the field ``B`` along the target's moments, and the signed MINRES counts. The target enters only the slip
     rows' right-hand side ``g - T_t M B``, ``g = -Z mu*``, so the column ``j`` is the solution for the right-hand side
-    ``-Z e_j`` in the slip rows and zero elsewhere."""
-    seq = ts.seq
-    shells0 = None if ts.shells is None else eqx.tree_at(lambda x: x.g_p, ts.shells, jnp.zeros_like(ts.shells.g_p))
-    TtMB = slips.maps()[1](seq.odd.M[2] @ B)
-    Z = jnp.sum(seq.quad.w_z)
-    zero = jnp.zeros(seq.even.n(2), B.dtype)
-
-    def column(e):
-        return _slip_solve(ts, B, zero, shells0, eqx.tree_at(lambda x: x.g, slips, TtMB - Z * e))
-    C, infos = jax.lax.map(column, jnp.eye(slips.g.size, dtype=B.dtype))
-    return C.T, infos
+    ``-Z e_j`` in the slip rows and zero elsewhere, solved to the sensitivity tolerance
+    (:data:`mrx.relaxation.newton.SENSITIVITY_TOL`)."""
+    L = slips.g.size
+    z, _, _, infos = _target_columns(ts, B, slips, jnp.eye(L))
+    return z[:, -L:].T, infos
 
 
 @eqx.filter_jit
 def _outer_step(ts, B, slips, q):
     from mrx.relaxation.merit import merit
-    from mrx.relaxation.newton import target_step
-    seq = ts.seq
-    shells0 = None if ts.shells is None else eqx.tree_at(lambda x: x.g_p, ts.shells, jnp.zeros_like(ts.shells.g_p))
-    TtMB = slips.maps()[1](seq.odd.M[2] @ B)
-    sl = eqx.tree_at(lambda x: x.g, slips, TtMB - jnp.sum(seq.quad.w_z) * q.astype(slips.g.dtype))
-    _, rows, info = target_step(seq, B, jnp.zeros(seq.even.n(2), B.dtype), ts.harmonic_flows, shells0, sl,
-                                ts.newton_penalty, ts.newton_tol, ts.newton_maxiter, ts.newton_mass_solve_tol)
-    m, shares = merit(rows, 0.5 * seq.odd.l2_norm_sq(B, 2))
-    return m, shares, info
+    _, _, rows, info = _target_columns(ts, B, slips, q[None])
+    m, shares = merit({k: v[0] for k, v in rows.items()}, 0.5 * ts.seq.odd.l2_norm_sq(B, 2))
+    return m, shares, info[0]
 
 
 def outer_step_merit(ts, B, slips, q):
     """``(m_out, shares, info)``: the size of the outer step ``q`` of the current target's moments in the merit's
-    norm, ``m_out^2 = (delta_q y)^T D (delta_q y) / E`` (:func:`mrx.relaxation.newton.target_step`): ``delta_q y`` the
-    change of the equilibrium the step makes, from one solve of the Newton system with the slips' right-hand side
-    ``-Z q`` alone, ``D`` the inverse of the Newton step's preconditioner and ``E`` the field energy, as in the merit of
+    norm, ``m_out^2 = (delta_q y)^T D (delta_q y) / E`` (:func:`mrx.relaxation.newton.sensitivities`): ``delta_q y``
+    the change of the equilibrium the step makes, from one sensitivity solve of the Newton system with the slips'
+    right-hand side ``-Z q`` alone, ``D`` the inverse of the Newton step's preconditioner and ``E`` the field energy, as in the merit of
     the residual (:mod:`mrx.relaxation.merit`). ``shares`` are the blocks' parts of ``m_out^2``, ``info`` the signed
     MINRES count. ``ts`` holds the shells of the step, ``slips`` the slips on the field's label."""
     m, shares, info = _outer_step(ts, B, slips, jnp.asarray(q))
@@ -502,8 +501,8 @@ def iota_newton(seq, B, T, s_q, iota, ts, mu_star, shift=None, C=None):
 
     The miss is the weak residual ``r`` on the profile space (:func:`iota_residual`). The target enters only the slip
     rows, so the derivative of the state along the target is ``-A^-1`` times the slip rows' derivative ``Z e_j``,
-    ``A`` the Gauss-Newton matrix of the step (:func:`_slip_columns`, one MINRES solve per moment, ``C`` their
-    slips). Given ``C``, the columns of an earlier step, they are held and not solved: a chord step on the miss of
+    ``A`` the Gauss-Newton matrix of the step (:func:`_slip_columns`, one MINRES solve per moment to the sensitivity
+    tolerance :data:`~mrx.relaxation.newton.SENSITIVITY_TOL`, ``C`` their slips). Given ``C``, the columns of an earlier step, they are held and not solved: a chord step on the miss of
     this field, for a loop that solves for a root and whose columns change little from step to step. ``C`` is
     returned for the next step. Ideal moves keep the poloidal flux of every flux surface as a function of its toroidal flux, so only the
     slips change ``r``, by ``R d`` (:func:`slip_transform`). Before every chunk the field is still on its way to the

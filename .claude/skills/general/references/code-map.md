@@ -90,7 +90,8 @@ conversions `lift`, `to_working`, `low`. A solve returns its accumulated solutio
   `initial_state`, `relax(...)` = THE loop (compiled chunks via `lax.scan`, sampler per chunk),
   `write_checkpoint` / `read_checkpoint` / `read_field` / `checkpoint_attrs`. Constant `CFL`.
 - `newton.py`: `second_variation`, `target_direction`, `spline_preconditioner`, the defaults `NEWTON_PENALTY`,
-  `NEWTON_TOL`, `NEWTON_MAXITER`, `NEWTON_MASS_SOLVE_TOL`.
+  `NEWTON_TOL`, `NEWTON_MAXITER`, `NEWTON_MASS_SOLVE_TOL`. `sensitivities`: the change of the equilibrium along
+  parameters (the I* columns of `twist`, the p* rows of `shells.pressure_rows`), to `SENSITIVITY_TOL = 1e-2`.
 - `seeding.py`: `energy_seed`, `parallel_seed`, `straight_field_line_angle`, `resonances`, `band_splines`. Chains
   the mesh samples (`m <= n_theta/2`, `n <= n_zeta/2` per period), profiles the splines of `shells.profile_basis`
   (`cells` = `--pressure.cells` or `profile_cells`) whose support meets the band `|x - x0| < 1/m`, without the

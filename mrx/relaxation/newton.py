@@ -25,6 +25,9 @@ At an equilibrium ``H`` is minus the ideal-MHD force operator at zero pressure.
   force even, so the force has no harmonic part and the parity view of the flows holds no ``h``.
 * :func:`target_rows` is the norm of the right-hand side of that system in its preconditioner, by block, without a
   solve: the merit of the state (:mod:`mrx.relaxation.merit`).
+* :func:`sensitivities` solves the same system for the derivatives of its right-hand side along parameters of the
+  equilibrium, the targets' moments or profiles: the change of the equilibrium along each parameter, its field change
+  and its size in the merit's norm.
 
 The module constants are the production defaults of the Newton solve. :class:`mrx.relaxation.config.Newton` uses
 them as its defaults.
@@ -57,6 +60,10 @@ NEWTON_PENALTY = 3.0
 NEWTON_TOL = 0.1
 NEWTON_MAXITER = 300
 NEWTON_MASS_SOLVE_TOL = 1e-6
+#: The relative tolerance of the sensitivity solves (:func:`sensitivities`), in the same norm: tighter than the Newton
+#: step's, since an outer step costs a new convergence of the Newton loop and the outer step and its size ``m_out`` are
+#: only as good as the solves.
+SENSITIVITY_TOL = 1e-2
 
 
 def _derivatives_at_quadrature(view, dofs, k):
@@ -352,30 +359,42 @@ def target_rows(seq, B, load, harmonic=None, shells=None, slips=None, kappa=NEWT
     return _rows(sy, jnp.concatenate(sy["rhs"]))
 
 
-def target_step(seq, B, load, harmonic=None, shells=None, slips=None, kappa=NEWTON_PENALTY, tol=NEWTON_TOL,
-                maxiter=NEWTON_MAXITER, mass_tol=NEWTON_MASS_SOLVE_TOL):
-    """``(z, rows, info)``: the solution ``z`` of :func:`target_direction`'s system for the right-hand side of
-    ``load``, ``shells`` and ``slips`` (by the same Newton-MR solve and preconditioner) and the blocks of its squared
-    norm ``z^T D z`` in the inverse ``D`` of the preconditioner ``D^-1`` (the merit's, :func:`target_rows`), by
-    block as there, and the signed count of the MINRES solve.
+def sensitivities(seq, B, r, harmonic=None, shells=None, slips=None, kappa=NEWTON_PENALTY, tol=SENSITIVITY_TOL,
+                  maxiter=NEWTON_MAXITER, mass_tol=NEWTON_MASS_SOLVE_TOL):
+    """``(z, dB, rows, info)``: the change of the equilibrium ``B`` along parameter directions, one solve of
+    :func:`target_direction`'s system per direction, by the same Newton-MR solve and preconditioner to the relative
+    tolerance ``tol``.
 
-    It is the norm of a change of the equilibrium: with the load zero, the shells' target work zero and the slips'
-    right-hand side ``-Z q``, ``z`` is the change ``delta_q y`` that the change ``q`` of the current target's moments
-    makes (the sensitivity system ``delta^2 W delta_q y = -(q . d_p) delta_y W``), and ``z^T D z / E`` the square of
-    its size in the merit's norm (:func:`mrx.relaxation.twist.iota_newton`). ``D`` on the potential is the inverse of
+    An equilibrium is a state at which the system's right-hand side vanishes. Along a change ``q`` of a parameter it
+    moves by the solution ``z = delta_q y`` of the sensitivity system ``delta^2 W z = -(q . d_p) delta_y W``, the
+    right-hand side the derivative of the system's right-hand side along ``q`` at the fixed state, with ``delta^2 W``
+    the Gauss-Newton matrix of the step. ``r`` ``(n, N)`` holds one such derivative per direction in the layout of the
+    system's unknowns: the potential's ``seq.even.n(1)`` rows, then one row per harmonic flow, per shell and per slip,
+    for the blocks that are given. A target's moments or profile enter only the scalar rows: the moments of a current
+    target only the slip rows, ``-Z e_j`` for the moment ``j`` (:func:`mrx.relaxation.twist.iota_newton`), and the
+    coefficient ``k`` of a pressure target ``p* = sum_k a_k phi_k`` only the shell rows, the target's work along the
+    shells of the spline ``phi_k`` at the held label (:func:`mrx.relaxation.shells.pressure_rows`).
+
+    ``z`` ``(n, N)`` are the unknowns of the solves and ``dB`` ``(n, n_2)`` their field changes ``Q z + T d``, the
+    linear field change of the velocity of ``z`` (:func:`gauss_newton_parts`) and of its slips, 2-forms of
+    ``seq.odd``. ``rows`` holds the blocks of ``z^T D z`` in the inverse ``D`` of the preconditioner ``D^-1``, one
+    value per direction and block, by block as :func:`target_rows`: ``z^T D z / E`` is the square of the change's size
+    in the merit's norm, ``E`` the field energy (:mod:`mrx.relaxation.merit`). ``D`` on the potential is the inverse of
     the spline atom, applied by conjugate gradients on the atom (:func:`mrx.relaxation.merit.potential_d`), on the
-    scalar blocks the blocks themselves."""
+    scalar blocks the blocks themselves. ``info`` are the signed MINRES counts."""
     a0 = jnp.zeros(seq.even.n(1))
-    sy = _target_system(seq, B, load, a0, harmonic, shells, slips, kappa, mass_tol)
+    sy = _target_system(seq, B, jnp.zeros(seq.even.n(2), a0.dtype), a0, harmonic, shells, slips, kappa, mass_tol)
     P, n_a = sy["P"], sy["n_a"]
-    b = jnp.concatenate(sy["rhs"])
-    z, info = newton_mr(sy["A"], P, b, jnp.zeros(b.size, a0.dtype), tol, maxiter, lambda r: jnp.sqrt(r @ P(r)))
-    rows, off = dict(F=potential_d(seq, sy["atom"], z[:n_a])), n_a
-    for (name, size), D_inv in zip(sy["blocks"][1:], sy["dinv"]):
-        zb = z[off:off + size]
-        rows[name] = zb @ jnp.linalg.solve(D_inv, zb)
-        off += size
-    return z, rows, jnp.asarray(info, dtype=jnp.int32)
+
+    def one(b):
+        z, info = newton_mr(sy["A"], P, b, jnp.zeros_like(b), tol, maxiter, lambda x: jnp.sqrt(x @ P(x)))
+        rows, off = dict(F=potential_d(seq, sy["atom"], z[:n_a])), n_a
+        for (name, size), D_inv in zip(sy["blocks"][1:], sy["dinv"]):
+            zb = z[off:off + size]
+            rows[name] = zb @ jnp.linalg.solve(D_inv, zb)
+            off += size
+        return z, sy["field"](z), rows, jnp.asarray(info, dtype=jnp.int32)
+    return jax.lax.map(one, jnp.asarray(r, a0.dtype))
 
 
 def _rows(sy, b):
@@ -389,7 +408,7 @@ def _rows(sy, b):
 
 def _target_system(seq, B, load, a_guess, harmonic, shells, slips, kappa, mass_tol):
     """The system of :func:`target_direction` at ``B``: its operator ``A``, block-diagonal preconditioner ``P``, the
-    blocks of the right-hand side ``rhs``, the map ``velocity`` of the unknowns,
+    blocks of the right-hand side ``rhs``, the map ``velocity`` of the unknowns, their linear field change ``field``,
     the slips' field change ``T``, the names and sizes of the blocks, the inverses ``dinv`` of the scalar blocks and
     the spline ``atom``."""
     # Both parity views are taken from a full sequence. From a view the other one is reached through its static
@@ -421,13 +440,17 @@ def _target_system(seq, B, load, a_guess, harmonic, shells, slips, kappa, mass_t
     if shells is not None:
         rhs[-1] = rhs[-1] + shells.g_p
     blocks = [shells.D_inv] if shells is not None else []
-    if slips is None:
-        Hs = second_variation(seq, B, None, penalty, mass_tol)
+    change, change_t, parallel = gauss_newton_parts(seq, B, penalty, mass_tol)
 
+    def field(z):
+        """The linear field change of the unknowns ``z``: that of their velocity and of their slips."""
+        X = change(even.evaluate_at_quadrature(velocity(z), 2))
+        return X if slips is None else X + T(z[n_a + n_h + n_c:])
+    if slips is None:
         def A(z):
-            return jnp.concatenate(rows(Hs(velocity(z))))
+            u_jk = even.evaluate_at_quadrature(velocity(z), 2)
+            return jnp.concatenate(rows(change_t(change(u_jk)) + parallel(u_jk)))
     else:
-        change, change_t, parallel = gauss_newton_parts(seq, B, penalty, mass_tol)
         T, T_t = slips.maps()
         M2 = seq.odd.M[2]
         rhs.append(slips.g - T_t(M2 @ B))
@@ -452,7 +475,7 @@ def _target_system(seq, B, load, a_guess, harmonic, shells, slips, kappa, mass_t
         return jnp.concatenate(out)
     names = [("F", n_a)] + [(k, m) for k, m, on in (("H", n_h, harmonic), ("S", n_c, shells), ("Y", n_d, slips))
                             if on is not None]
-    return dict(A=A, P=P, rhs=rhs, velocity=velocity, T=T if slips is not None else None, n_a=n_a,
+    return dict(A=A, P=P, rhs=rhs, velocity=velocity, field=field, T=T if slips is not None else None, n_a=n_a,
                 n_h=n_h, n_c=n_c, blocks=names, dinv=blocks, atom=atom)
 
 
