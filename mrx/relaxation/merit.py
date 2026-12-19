@@ -17,11 +17,12 @@ the Newton step relative to the field and one tolerance judges every block.
 import jax.numpy as jnp
 from jax.scipy.sparse.linalg import cg
 
-#: The merit below which a run stops: the default of ``relax.py --tol``.
-MERIT_TOL = 1e-5
-#: A run below ``MERIT_TOL`` has stalled when the best merit of its last checks is above this times the best before
-#: them (:func:`stalled`).
-STALL_FACTOR = 0.9
+#: The stop of a run, on the stop merit ``max(m, m_out)`` with the outer loops' ``m_out``: the default of
+#: ``relax.py --tol``.
+MERIT_TOL = 1e-6
+#: A run has stalled when the best stop merit of its last tests is above this times the best before them
+#: (:func:`stalled`): the default of ``relax.py --stall-factor``. At 1 the last tests have set no new best.
+STALL_FACTOR = 1.0
 #: The relative tolerance and the iteration cap of the conjugate gradients that apply the inverse of the force block of
 #: ``D^-1`` to the potential of a step (:func:`potential_d`): the step's norm in ``D`` only needs a few digits.
 STEP_NORM_TOL, STEP_NORM_MAXITER = 1e-3, 1000
@@ -43,11 +44,9 @@ def merit(rows, energy):
     return jnp.sqrt(sum(shares.values())), shares
 
 
-def stalled(history, window):
-    """Whether a run whose merits at its checks are ``history`` has stalled: of the checks since the first one below
-    ``MERIT_TOL``, the best of the last ``window`` is above ``STALL_FACTOR`` times the best before them. A run that
-    goes on to a tighter tolerance stops there instead of spending steps that no longer lower the merit. ``window`` 0
-    never stalls."""
-    below = [i for i, m in enumerate(history) if m < MERIT_TOL]
-    h = history[below[0]:] if below else []
-    return 0 < window < len(h) and min(h[-window:]) > STALL_FACTOR * min(h[:-window])
+def stalled(history, window, factor):
+    """Whether the merits ``history`` have stalled: the best of the last ``window`` is above ``factor`` times the best
+    before them, so the last ``window`` have lowered the best by less than the fraction ``1 - factor``. A run passes
+    the stop merits of its tests since its start or the last change of its field (:func:`mrx.relaxation.loop.relax`)
+    and stops there instead of spending steps that no longer lower them. ``window`` 0 never stalls."""
+    return 0 < window < len(history) and min(history[-window:]) > factor * min(history[:-window])

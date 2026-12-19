@@ -103,8 +103,8 @@ the gradient can steepen near the minimum. Each run also reaches a
 discretisation floor, set by the current sheets on rational surfaces that the
 mesh cannot resolve, and further steps along the floor only reconnect at the
 grid scale. Judge a run by its floor and its energy. A run stops when its
-merit falls below `--tol` (1e-5). With the resistive drive the energy is not monotone
-either.
+stop merit falls below `--tol` (1e-6) or stops falling (`--stall`). With the
+resistive drive the energy is not monotone either.
 
 ## Runs are not reproducible to the last digit
 
