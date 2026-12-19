@@ -26,7 +26,7 @@ from mrx.relaxation.twist import (_slip_parts, build_slips, current_error, curre
 #: (2026-11-23).
 SLIP_WEAK_J = 4e-4
 #: The current start on the tokamak's vacuum: the moments of the slips of ``B_J`` against the target's, as
-#: :func:`mrx.relaxation.twist.current_error`, 3.7e-5 in float64 (2026-11-23).
+#: :func:`mrx.relaxation.twist.current_error` relative to the target's, 4.4e-5 in float64 and float32 (2026-12-18).
 START_MOMENTS = 1e-4
 
 
@@ -121,7 +121,8 @@ def test_current_start(seq):
     B_J, info = current_start(seq, B, s_q, mu_star)
     flux = abs(float(toroidal_flux(seq, B_J)))
     mu = _slip_parts(seq, B_J, slip_changes(seq, s_q, int(mu_star.size) + 1))[0]
-    err = current_error(np.asarray(mu), np.asarray(mu_star))
+    # relative to the target's, the error of no current
+    err = current_error(np.asarray(mu), np.asarray(mu_star)) / current_error(0.0 * np.asarray(mu_star), np.asarray(mu_star))
     odd = seq.odd
     eps_ = 1e-2 * float(odd.l2_norm(B, 2) / odd.l2_norm(B_J, 2))
     F1, F2 = (float(seq.even.l2_norm(compute_force(B + e * B_J, seq)[0], 2)) for e in (eps_, 2 * eps_))

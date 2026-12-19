@@ -36,7 +36,7 @@ The step is taken before every chunk of Newton steps. The chunk then runs with t
 
 - :func:`build_slips` and :func:`slip_changes` are the move as Newton
   unknowns, :func:`current_on_label` the moments of a field, :func:`current_target` those of a target and
-  :func:`current_error` the current's error against them.
+  :func:`current_error` the current's error against them, in A.
 - :func:`iota_residual` is the weak residual of a target transform on the profile space, :func:`slip_transform`
   its change along the slips, :func:`iota_update` the outer Newton step from them and the equilibrium's response to
   the target, :func:`iota_newton` that step for a relaxation and :func:`outer_step_merit` the size of the step.
@@ -62,6 +62,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from mrx.equilibria.indata import MU0
 from mrx.flux_label import ANISOTROPY, derivative_gram_inverse, enclosed_flux
 from mrx.operators import _mass, _mass_model
 from mrx.precision import DTYPE, to_working
@@ -545,16 +546,13 @@ def moment_widths(n_mu):
 
 
 def current_error(mu, mu_star):
-    """The error of the current's moments ``mu`` against the target's ``mu_star``, each weighted by the width in ``s``
-    of the support of its spline ``M_j`` (:func:`moment_widths`): an L2 norm in ``s`` of the local means, relative to
-    the target's. A zero target (no net current on any surface) has no size to compare with: its error is the absolute
-    one, the weighted root mean square of ``mu`` in T m. The current vanishes on the axis, so there is no constant to
-    fix."""
-    w = moment_widths(len(mu_star))
-    mu_star = np.asarray(mu_star, dtype=float)
-    e = np.asarray(mu, dtype=float) - mu_star
-    size = np.sum(w * mu_star ** 2)
-    return float(np.sqrt(np.sum(w * e ** 2) / (size if size > 0.0 else np.sum(w))))
+    """``e_I = |Ibar - Ibar*|_{L2[0,1]}`` in A: ``Ibar`` and ``Ibar*`` the L2 projections in ``s`` onto the span of the
+    splines ``M_j`` (:func:`_l2_projection`) of the currents with the moments ``mu / mu0`` and ``mu_star / mu0``
+    (:func:`current_on_label`, :func:`current_target`). With the Gram matrix ``G = int M_i M_j ds`` it is
+    ``e_I^2 = (mu - mu*)^T G^-1 (mu - mu*) / mu0^2``. Absolute, since the target is zero in several runs. The current
+    vanishes on the axis, so there is no constant to fix."""
+    e = np.asarray(mu, dtype=np.float64) - np.asarray(mu_star, dtype=np.float64)
+    return float(np.sqrt(e @ derivative_gram_inverse(e.size - 2) @ e)) / MU0
 
 
 def spline_centres(n_mu):
