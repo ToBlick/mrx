@@ -31,8 +31,8 @@ A target transform is not a control of ``W``. It sets the current target in an o
 measures the transform's weak residual on the profile space (:func:`iota_residual`) and takes a Newton step on the
 current target's moments, with the derivative of the equilibrium along the target from the implicit function theorem
 and the slips the only part of a step that changes the transform at fixed toroidal flux (:func:`slip_transform`).
-The step is taken before every chunk of Newton steps. The chunk then runs with the slips of that target
-(:func:`build_slips`), as with any other.
+The step is taken at a chunk boundary of the Newton steps when :class:`OuterForcing` says it is due. The chunks then
+run with the slips of that target (:func:`build_slips`), as with any other.
 
 - :func:`build_slips` and :func:`slip_changes` are the move as Newton
   unknowns, :func:`current_on_label` the moments of a field, :func:`current_target` those of a target and
@@ -40,6 +40,7 @@ The step is taken before every chunk of Newton steps. The chunk then runs with t
 - :func:`iota_residual` is the weak residual of a target transform on the profile space, :func:`slip_transform`
   its change along the slips, :func:`iota_update` the outer Newton step from them and the equilibrium's response to
   the target, :func:`iota_newton` that step for a relaxation and :func:`outer_step_merit` the size of the step.
+  :class:`OuterForcing` says when the step is due.
 - :func:`iota_fit` is the transform as a spline in ``s``, the L2 projection of the ratios of its weighted poloidal
   and toroidal fluxes (:func:`transform_moments`),
   :func:`project_iota_target` a target transform projected onto the same splines, and
@@ -67,6 +68,7 @@ from mrx.flux_label import ANISOTROPY, derivative_gram_inverse, enclosed_flux
 from mrx.operators import _mass, _mass_model
 from mrx.precision import DTYPE, to_working
 from mrx.relaxation.initial_conditions import toroidal_flux
+from mrx.relaxation.merit import stalled
 from mrx.relaxation.physics import current as weak_current
 from mrx.relaxation.shells import LABEL_TOL, PROFILE_DEGREE, label, profile_basis, profile_cells
 from mrx.solvers import solve_singular_cg
@@ -454,6 +456,42 @@ def iota_update(r, R, C, mu_star, d_N=None):
     return lam, delta, dict(r=r.tolist(), r_max=float(np.abs(r).max()),
                             r_rms=float(np.sqrt(np.sum(w * r ** 2) / np.sum(w))), lam=lam.tolist(),
                             delta=delta.tolist(), r_eq=r_eq.tolist())
+
+
+class OuterForcing:
+    """When an outer loop (the iota loop) takes its step inside a Newton loop whose state has the merit ``m``
+    (:mod:`mrx.relaxation.merit`): the forcing of Eisenstat and Walker one level up, with a constant forcing term
+    ``eta``. The first outer step is taken at the first state. After an outer step whose residual has the merit
+    ``m_out`` the Newton loop runs until ``m <= max(eta m_out, tol)``, then the next outer step is taken. ``eta = 0``
+    is the exact coupling, every later outer step at an equilibrium of the current target.
+
+    The forcing term is constant. Their update (choice 2, ``eta_k = 0.9 (m_out_k / m_out_{k-1})^2``) is made for an
+    outer loop that converges quadratically. The iota loop converges linearly, by 0.07 to 0.3 per step, with its
+    columns held from its first step.
+
+    The step is due whenever ``m <= tol`` too: the run tests its stop only at a boundary at which the outer loop takes
+    its step, on ``max(m, m_out)``, so below ``tol`` the step is taken at every boundary. It is also due when the
+    merits since the last outer step have stalled above ``max(eta m_out, tol)`` (:func:`mrx.relaxation.merit.stalled`
+    with the window ``stall`` and the factor ``factor``, the test of the stop): the Newton loop has then done what it
+    can for this target, and without the step the outer loop would hold its target for the rest of the run. :meth:`due`
+    asks, :meth:`taken` records an applied step and returns the merit the Newton loop runs to before the next."""
+
+    def __init__(self, eta, tol, stall, factor):
+        self.eta, self.tol, self.stall, self.factor = eta, tol, stall, factor
+        self.inner_stop, self.since = None, []
+
+    def due(self, m):
+        """Whether the outer step is due at a state with the merit ``m``, asked once per chunk boundary: at or below
+        the merit the Newton loop runs to, or with the merits since the last outer step stalled above it."""
+        if self.inner_stop is None or m <= self.inner_stop:
+            return True
+        self.since.append(m)
+        return stalled(self.since, self.stall, self.factor)
+
+    def taken(self, m_out):
+        """Record an applied outer step whose residual has the merit ``m_out``: the merit the Newton loop runs to."""
+        self.inner_stop, self.since = max(self.tol, self.eta * m_out), []
+        return self.inner_stop
 
 
 def iota_newton(seq, B, T, s_q, iota, ts, mu_star, shift=None, C=None):
