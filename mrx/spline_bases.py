@@ -57,6 +57,13 @@ def knot_vector(breakpoints, p, periodic):
     return np.concatenate([np.zeros(p), bp, np.ones(p)])
 
 
+def breakpoints(basis):
+    """The cell boundaries of ``basis``, the distinct knots in ``[0, 1]``, as NumPy float64. It undoes
+    :func:`knot_vector`."""
+    T = np.asarray(basis.T, dtype=np.float64)
+    return np.unique(T[(T >= 0.0) & (T <= 1.0)])
+
+
 def contract_local(coefficients, local):
     """Return ``sum_ijk c[..., i, j, k] B_i B_j B_k`` from the per-axis ``(values, indices)`` of
     ``evaluate_local``. Leading axes of ``coefficients`` are kept."""

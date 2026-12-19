@@ -50,7 +50,7 @@ import numpy as np
 
 from mrx.flux_label import enclosed_flux, flux_label
 from mrx.operators import _hodge_split
-from mrx.precision import to_working
+from mrx.precision import DTYPE, to_working
 from mrx.relaxation.newton import atom_profiles, parallel_penalty_profile, second_variation
 from mrx.relaxation.physics import pressure_values
 from mrx.spline_bases import SplineBasis, knot_vector
@@ -68,10 +68,16 @@ ERROR_BINS = 48
 LABEL_TOL = 1e-5
 
 
-@eqx.filter_jit
 def label(seq, B, anisotropy, guess=None, tol=LABEL_TOL):
     """``(s_q, T, info)``: the flux label at the quadrature points, its temperature (:func:`mrx.flux_label.flux_label`
-    to the tolerance ``tol``, warm-started from ``guess``) and the signed count of its solve."""
+    to the tolerance ``tol``, warm-started from ``guess``) and the signed count of its solve. Without a guess the
+    solve starts from zero, as the conjugate gradients do without one, so a cold and a warm-started solve run one
+    compiled function."""
+    return _label(seq, B, anisotropy, jnp.zeros(seq.even.n(0), DTYPE) if guess is None else guess, tol)
+
+
+@eqx.filter_jit
+def _label(seq, B, anisotropy, guess, tol):
     B_jk = seq.odd.evaluate_at_quadrature(B, 2)
     T, info = flux_label(seq, B_jk, anisotropy=anisotropy, guess=guess, tol=tol)
     return enclosed_flux(seq, T, B_jk), T, info
@@ -94,17 +100,16 @@ def profile_cells(seq):
 
 
 def profile_knots(n):
-    """The knot vector of the ``n`` splines of the profile space: cubic, clamped, on ``n - 3`` cells of ``s`` with the
-    breakpoints ``s_k = k / cells``, uniform in ``s`` (:func:`profile_cells`). A float64 numpy array."""
-    cells = n - PROFILE_DEGREE
-    return knot_vector(np.arange(cells + 1) / cells, PROFILE_DEGREE, False)
+    """The knot vector of the ``n`` splines of the profile space: cubic, clamped, on ``n - 3`` cells of ``s`` with
+    uniform breakpoints (:func:`profile_cells`), the knots of :func:`profile_basis`. A float64 numpy array."""
+    return knot_vector(np.linspace(0.0, 1.0, n - PROFILE_DEGREE + 1), PROFILE_DEGREE, False)
 
 
 def profile_basis(n):
-    """The ``n`` splines of the profile space in ``s`` (:func:`profile_knots`). They sum to one. Every profile of the
-    pressure, every shell and every slip of the current is a combination of them, so the controls are functions of the
-    flux label alone, the same on every mesh. ``n`` is the number of cells plus three."""
-    return SplineBasis(n, PROFILE_DEGREE, "clamped", jnp.asarray(profile_knots(n)))
+    """The ``n`` splines of the profile space in ``s``, the clamped cubic splines on ``n - 3`` uniform cells
+    (:func:`profile_knots`). They sum to one. Every profile of the pressure, every shell and every slip of the current
+    is a combination of them, so the controls are functions of the flux label alone, the same on every mesh."""
+    return SplineBasis(n, PROFILE_DEGREE, "clamped")
 
 
 def shell_table(n, s_q):
@@ -138,7 +143,7 @@ def shell_gradients(seq, s, Q, e, m):
 
     def one(q):
         values, indices = table
-        rhs = zero_total_t(even._scalar_load_values(jnp.sum(values * q[indices], axis=1), 3), e, m)
+        rhs = zero_total_t(even.scalar_load_values(jnp.sum(values * q[indices], axis=1), 3), e, m)
         _, xi, info = _hodge_split(even, rhs, 3, None)
         return to_working(xi), info
     return jax.lax.map(one, Q.T)
@@ -166,24 +171,24 @@ class Shells(eqx.Module):
 @eqx.filter_jit
 def _shell_parts(seq, B, Xi, p_q, kappa, mass_tol):
     # the target's work along xi_j, int p* div xi_j dV, with the divergence of the xi_j themselves
-    g_p = Xi @ (seq.even.G[2].T @ seq.even._scalar_load_values(p_q, 3))
+    g_p = Xi @ (seq.even.G[2].T @ seq.even.scalar_load_values(p_q, 3))
     penalty = parallel_penalty_profile(atom_profiles(seq, B), kappa)
     Hs = second_variation(seq, B, None, penalty, mass_tol)
     D = jax.lax.map(lambda xi: Xi @ Hs(xi), Xi)
     return g_p, 0.5 * (D + D.T)
 
 
-def build_shells(seq, B, s_q, p_q, kappa, mass_tol, cells=None):
+def build_shells(seq, B, s_q, p_q, kappa, mass_tol, cells):
     """``(shells, info)``: the :class:`Shells` at the field ``B``, with the flux label ``s_q`` and the target ``p_q``
     (mu0 p) at the quadrature points, the penalty ``kappa`` and mass-solve tolerance of the Newton operator, on the
-    profile space of ``cells`` cells (:func:`profile_cells` of ``seq`` unless given), and the signed counts of the ``K - 1`` Poisson solves of
+    profile space of ``cells`` cells, and the signed counts of the ``K - 1`` Poisson solves of
     :func:`shell_gradients`. Those solves are most of the cost, 200 to 420 conjugate gradients each, then one
     Hessian apply per shell for the block. The pressure part is ``int p* div xi_k dV``, the target's work along
     ``xi_k``."""
     even = seq.even
-    K = (profile_cells(seq) if cells is None else cells) + PROFILE_DEGREE
+    K = cells + PROFILE_DEGREE
     Q = jnp.asarray(np.linalg.qr(np.eye(K) - 1.0 / K)[0][:, :K - 1])
-    m = even._scalar_load_values(jnp.ones_like(s_q), 3)          # the integrals of the basis functions
+    m = even.scalar_load_values(jnp.ones_like(s_q), 3)          # the integrals of the basis functions
     e = even.M[3].solve(m)
     Xi, info = shell_gradients(seq, s_q, Q, e, m)
     g_p, D = _shell_parts(seq, B, Xi, p_q, kappa, mass_tol)
@@ -197,10 +202,10 @@ def load_target(seq, spec, scale=1.0):
     ``scale``: ``"file"`` (the geometry file's pressure) or a VMEC input namelist (its pressure profile,
     :meth:`mrx.equilibria.indata.Indata.pressure`), evaluated at the labels it is given. The constant of a profile is
     removed so that it vanishes on the wall (a uniform pressure does no work on a fixed wall)."""
-    from mrx.equilibria.indata import read_indata
+    from mrx.equilibria.indata import MU0, read_indata
     if spec == "file":
         p_r = seq.equilibrium["profiles"]["pressure"]               # Pa, a function of r = sqrt(s)
-        return lambda s: jnp.asarray(scale * 4e-7 * np.pi * (p_r(np.sqrt(np.asarray(s))) - float(p_r(1.0))))
+        return lambda s: jnp.asarray(scale * MU0 * (p_r(np.sqrt(np.asarray(s))) - float(p_r(1.0))))
     indata = read_indata(spec)                                      # mu0 p in T^2
     return lambda s: jnp.asarray(scale * (indata.pressure(np.asarray(s)) - indata.pressure(1.0)))
 
@@ -213,16 +218,17 @@ def target_beta(seq, B, p_q):
     return float(jnp.sum(wJ * p_q)) / (0.5 * float(seq.odd.l2_norm_sq(B, 2)))
 
 
-def pressure_error(seq, p, s_q, p_q, bins):
+def pressure_error(seq, p, s_q, p_q):
     """``(err, constant)``: the pressure ``p`` of :func:`mrx.relaxation.physics.compute_force` (a 3-form, the
-    multiplier the shell rows control) against the target values ``p_q`` on ``bins`` bins uniform in ``sqrt(s)``.
+    multiplier the shell rows control) against the target values ``p_q`` on :data:`ERROR_BINS` bins uniform in
+    ``sqrt(s)``.
 
     In a fixed boundary the pressure is a multiplier defined up to a constant, and no shell move changes it (their
     sum, a uniform compression, would move the wall). Its constant is fixed by the gauge ``<p> = <p*>`` (volume means),
     with which the shells' ``K - 1`` zero-sum rows and the gauge make all ``K`` moments of ``p - p*`` vanish at an
     equilibrium. The pressure is then ``p + C`` with ``C = <p* - p>``. ``err`` is the volume-weighted error of
     ``p + C`` over the target's norm, ``constant`` is ``C`` over the target's maximum."""
-    wJ = seq.quad.w * seq.jacobian_j
+    wJ, bins = seq.quad.w * seq.jacobian_j, ERROR_BINS
     b = jnp.minimum((jnp.sqrt(s_q) * bins).astype(jnp.int32), bins - 1)       # s = 1 belongs to the last bin
     V = jnp.zeros(bins).at[b].add(wJ)
     p_values = pressure_values(p, seq)

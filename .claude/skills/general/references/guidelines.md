@@ -46,7 +46,7 @@ General guidelines for code development -- these are up for discussion, reach ou
 - A test states a mathematical or functional claim at a tolerance class: exact identities at a multiple of
   `mrx.eps()`, solver quantities at a multiple of `seq.tol`, measured bands with the measured value stated next
   to them. No "is finite" tests, no tests of bad arguments or array shapes.
-- Use the li383 fixtures of `test/conftest.py`. A new test gets the production configuration plus at most one
+- Use the fixtures of `test/conftest.py`, the Solov'ev tokamak and shearedE. A new test gets the production configuration plus at most one
   contrasting case. It must pass in both precisions.
 - The suite is lean and compile-bound: a test costs the distinct solves it compiles. No expensive or
   parametrised tests.
@@ -58,7 +58,7 @@ General guidelines for code development -- these are up for discussion, reach ou
   setting, number, meaning. Timings come with their iteration counts and their conditions (case, mesh,
   degree, precision, device). Failed attempts are recorded too, in the "decided against / removed"
   section of `preconditioners.md`, `relaxation.md` and `solvers_precision.md`. No plans, handoffs or code 
-  walkthroughs. This is really a vault for coding agents to read.
+  walkthroughs.
 - Compare methods by total time, not by iteration count.
 
 ## Outputs

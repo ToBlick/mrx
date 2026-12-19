@@ -61,16 +61,24 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mrx.diagnostics.poincare import logical_field, to_polar
-from mrx.differential_forms import det33, inv33
-from mrx.equilibria import FrameMap, axis_basis, axis_quadrature, curve_tables, polar_projection, project_curve
+from mrx.diagnostics.poincare import chart_velocity, logical_field, to_polar
+from mrx.differential_forms import inv33
+from mrx.equilibria import (
+    FrameMap,
+    axis_basis,
+    axis_quadrature,
+    curve_tables,
+    map_checks,
+    polar_projection,
+    project_curve,
+)
 from mrx.geometry import SequenceGeometry, map_jacobian_at
 from mrx.nullspace import compute_nullspaces
 from mrx.optimization.shape_ad import frame_geometry
 from mrx.precision import DTYPE, to_working
 from mrx.relaxation.loop import CFL, logical_cfl_weights
 from mrx.relaxation.physics import electric_field
-from mrx.symmetry import stellarator_symmetric_scalar, stellarator_symmetry_defect
+from mrx.symmetry import stellarator_symmetric_scalar
 
 #: The smallest ratio of ``det DPhi`` after and before a move at any quadrature point.
 MIN_DET_RATIO = 0.5
@@ -81,14 +89,14 @@ AXIS_NEWTON_STEPS, AXIS_NEWTON_TOL = 20, 1e-10
 #: :func:`harmonic_build` stop. From the planes phi = const of the boundary meshes it fell 0.29 -> 1.6e-2 -> 1.6e-5 ->
 #: 2.5e-7 (li383 (48,64,24)), 0.35 -> 3.1e-2 -> 9.5e-5 -> 2.3e-7 (W7-X (24,48,28)), 0.65 -> 9.3e-2 -> 2.4e-3 -> 5.3e-6
 #: (HSX (32,64,36)), three moves each (2026-11-19).
-HARMONIC_TOL = 1e-5
+HARMONIC_DISTANCE_TOL = 1e-5
 
-def extended(Phi, x):
-    """The map ``Phi`` at a logical point whose ``zeta`` may leave ``[0, 1)``: one field period on is the point turned
-    by ``2 pi / nfp`` about the ``z`` axis."""
+def extended(position, nfp, x):
+    """The map ``position`` of one of ``nfp`` field periods at a logical point whose ``zeta`` may leave ``[0, 1)``:
+    one field period on is the point turned by ``2 pi / nfp`` about the ``z`` axis."""
     k = jnp.floor(x[2])
-    c, s = jnp.cos(2.0 * jnp.pi * k / Phi.nfp), jnp.sin(2.0 * jnp.pi * k / Phi.nfp)
-    P = Phi(x.at[2].add(-k))
+    c, s = jnp.cos(2.0 * jnp.pi * k / nfp), jnp.sin(2.0 * jnp.pi * k / nfp)
+    P = position(x.at[2].add(-k))
     return jnp.array([c * P[0] - s * P[1], s * P[0] + c * P[1], P[2]])
 
 
@@ -97,15 +105,9 @@ def _planes(seq):
     return np.asarray(seq.basis_0.Lambda[2].greville_points(), dtype=np.float64)
 
 
-def first_cell(seq, Phi, zetas):
-    """The mean distance in the planes ``zetas`` from the axis to the first radial breakpoint, the size of the
-    innermost radial cell."""
-    r1 = _first_knot(seq)
-    th = np.arange(16) / 16
-    x = jnp.asarray(np.stack(np.broadcast_arrays(r1, th[None, :], zetas[:, None]), -1).reshape(-1, 3))
-    ax = jnp.asarray(np.stack(np.broadcast_arrays(0.0, 0.0, zetas[:, None]), -1).reshape(-1, 3))
-    S = jax.vmap(Phi.section)
-    return float(jnp.mean(jnp.linalg.norm(S(x).reshape(len(zetas), 16, 2) - S(ax).reshape(len(zetas), 1, 2), axis=-1)))
+def _pole(zetas):
+    """The logical points ``(len(zetas), 3)`` of the pole ``r = 0`` on the planes ``zetas``."""
+    return jnp.asarray(np.stack(np.broadcast_arrays(0.0, 0.0, zetas), -1), dtype=float)
 
 
 def _first_knot(seq):
@@ -155,10 +157,8 @@ def _axis_residual(field, coef, x, free, test, z, w, V, dV):
 
     def density(zq, yq, dyq):
         r, theta = to_polar(yq)
-        b = field.at(jnp.array([r, theta, zq % 1.0]), coef)
-        cs, sn = jnp.cos(2.0 * jnp.pi * theta), jnp.sin(2.0 * jnp.pi * theta)
-        uv = jnp.array([cs * b[0] - 2.0 * jnp.pi * r * sn * b[1], sn * b[0] + 2.0 * jnp.pi * r * cs * b[1]])
-        return (b[2] * dyq - uv) / (2.0 * jnp.pi * r)
+        b = field(jnp.array([r, theta, zq % 1.0]), coef)
+        return (b[2] * dyq - chart_velocity(r, theta, b[0], b[1])) / (2.0 * jnp.pi * r)
     return test.T @ ((V * w[:, None]).T @ jax.vmap(density)(z, y, dy)).T.reshape(-1)
 
 
@@ -200,8 +200,7 @@ def magnetic_axis(seq, B):
     t0 = time.perf_counter()
     basis = axis_basis(seq.basis_0.Lambda[2])
     n = basis.n
-    field = logical_field(seq, B)
-    coef = field.coefficients(B)
+    field, coef = logical_field(seq, B)
     z, w = axis_quadrature(basis, seq.p + basis.p + 2)
     V, dV = curve_tables(basis, z)
     free, test = _axis_parity(seq, n)
@@ -262,8 +261,7 @@ def axis_coefficients(seq, c):
     bz = seq.basis_0.Lambda[2]
     z, w = axis_quadrature(bz, seq.p + axis_basis(bz).p + 2)
     S = jax.vmap(seq.map.section)
-    pole = jnp.asarray(np.stack(np.broadcast_arrays(0.0, 0.0, z[:, None]), -1).reshape(-1, 3))
-    d = np.asarray(S(jnp.asarray(axis_points(seq, c, z))) - S(pole), dtype=np.float64)
+    d = np.asarray(S(jnp.asarray(axis_points(seq, c, z))) - S(_pole(z)), dtype=np.float64)
     return project_curve(bz, z, w, d).T
 
 
@@ -284,7 +282,7 @@ def tangent(seq, delta):
     d = _section_values(seq, Phi, jnp.concatenate([delta, jnp.zeros_like(delta[:1])]))
     xi = jnp.linalg.solve(D[:, :2, :2], d[..., None])[..., 0]
     dX3 = jnp.sum(D[:, 2, :2] * xi, axis=1)
-    c = odd.M[0].solve(odd._scalar_load_values(dX3, 0))
+    c = odd.M[0].solve(odd.scalar_load_values(dX3, 0))
     return jnp.concatenate([delta, (odd.E(0).T @ c).reshape((1,) + delta.shape[1:])])
 
 
@@ -302,17 +300,17 @@ def _det_ratio(seq, Phi, reference=None):
     return frame_geometry(seq, Phi).jacobian_j / (seq.jacobian_j if reference is None else reference)
 
 
-def _backtrack(seq, base, delta, reference=None):
-    """``(lam, ratio)``: the largest ``lam`` of ``1, 1/2, ..., 2^-8`` for which no cell of ``base + lam delta``
-    loses more than :data:`MIN_DET_RATIO` of its volume, against the installed map or the ``det DPhi`` ``reference``
-    of another, or 0, and the ratio of ``det DPhi`` there."""
+def _backtrack(seq, delta, reference=None):
+    """``(lam, ratio)``: the largest ``lam`` of ``1, 1/2, ..., 2^-8`` for which no cell of the installed map moved by
+    ``lam delta`` loses more than :data:`MIN_DET_RATIO` of its volume, against the installed map or the ``det DPhi``
+    ``reference`` of another, or 0, and the ratio of ``det DPhi`` there."""
     lam = 1.0
     for _ in range(9):
-        ratio = _det_ratio(seq, moved(seq.map, base + lam * delta), reference)
+        ratio = _det_ratio(seq, moved(seq.map, lam * delta), reference)
         if float(jnp.min(ratio)) >= MIN_DET_RATIO:
             return lam, ratio
         lam *= 0.5
-    return 0.0, _det_ratio(seq, moved(seq.map, base), reference)
+    return 0.0, _det_ratio(seq, seq.map, reference)
 
 
 def install_map(seq, Phi, keep_preconditioners=False):
@@ -330,20 +328,16 @@ def install_map(seq, Phi, keep_preconditioners=False):
     compute_nullspaces(seq, verbose=False)
 
 
-def axis_sections(seq, c):
-    """``(y, h_1)``: the in-plane coordinates ``y`` ``(n_zeta, 2)`` of the axis curve ``c`` of :func:`magnetic_axis`
-    on the planes of :func:`_planes`, and the size ``h_1`` of the first radial cell (:func:`first_cell`)."""
-    Phi, zetas = seq.map, _planes(seq)
-    return np.asarray(jax.vmap(Phi.section)(jnp.asarray(axis_points(seq, c, zetas)))), first_cell(seq, Phi, zetas)
-
-
 def axis_offset(seq, c):
     """``(d, h_1)``: the in-plane displacement ``d`` ``(n_zeta, 2)`` from the pole to the axis curve ``c`` of
-    :func:`magnetic_axis` on the planes of :func:`_planes`, and the size ``h_1`` of the first radial cell."""
-    y, h1 = axis_sections(seq, c)
-    zetas = _planes(seq)
-    ax = jnp.asarray(np.stack(np.broadcast_arrays(0.0, 0.0, zetas[:, None]), -1).reshape(-1, 3))
-    return y - np.asarray(jax.vmap(seq.map.section)(ax)), h1
+    :func:`magnetic_axis` on the planes of :func:`_planes`, and the size ``h_1`` of the first radial cell, the mean
+    distance in those planes from the pole to the first radial breakpoint."""
+    zetas, S = _planes(seq), jax.vmap(seq.map.section)
+    pole = S(_pole(zetas))
+    th = np.arange(16) / 16
+    ring = jnp.asarray(np.stack(np.broadcast_arrays(_first_knot(seq), th[None, :], zetas[:, None]), -1).reshape(-1, 3))
+    h1 = float(jnp.mean(jnp.linalg.norm(S(ring).reshape(len(zetas), 16, 2) - pole[:, None], axis=-1)))
+    return np.asarray(S(jnp.asarray(axis_points(seq, c, zetas)))) - np.asarray(pole), h1
 
 
 def _displacement(seq, dz, d, h1, reference=None):
@@ -353,7 +347,7 @@ def _displacement(seq, dz, d, h1, reference=None):
     cells of size ``h1``), the backtracking factor ``lam``, the largest move in metres and the range of the ratio of
     ``det DPhi`` after and before, or after and of ``reference``, the ``det DPhi`` the volume bound holds against."""
     delta = tangent(seq, axis_step(seq, dz))
-    lam, ratio = _backtrack(seq, jnp.zeros_like(delta), delta, reference)
+    lam, ratio = _backtrack(seq, delta, reference)
     off = float(np.max(np.linalg.norm(d, axis=1)))
     return moved(seq.map, lam * delta), dict(
         axis_m=off, axis_cells=off / h1, h1_m=h1, lam=lam,
@@ -453,7 +447,7 @@ def _resection(seq, q, dq):
     frame = jnp.stack([e1, e2, jnp.cross(e1, e2)], 1)
 
     def coordinates(y):
-        return jnp.einsum("qij,qj->iq", frame, jax.vmap(lambda p: extended(Phi, p))(y) - o)
+        return jnp.einsum("qij,qj->iq", frame, jax.vmap(lambda p: extended(Phi, Phi.nfp, p))(y) - o)
     return coordinates(x.at[:, 2].add(-q / (1.0 + dq))) - coordinates(x)
 
 
@@ -475,9 +469,9 @@ def harmonic_displacement(seq, q):
     dX = _resection(seq, q_q, dq_q)
     views = (seq.even.free, seq.odd.free, seq.odd.free) if seq.half_period else (seq.free,) * 3
     shape = seq.basis_0.shape[0]
-    delta = jnp.stack([(v.E(0).T @ v.M[0].solve(v._scalar_load_values(d, 0))).reshape(shape)
+    delta = jnp.stack([(v.E(0).T @ v.M[0].solve(v.scalar_load_values(d, 0))).reshape(shape)
                        for v, d in zip(views, dX)])
-    lam, ratio = _backtrack(seq, jnp.zeros_like(delta), delta)
+    lam, ratio = _backtrack(seq, delta)
     return moved(seq.map, lam * delta), dict(shift_max=float(jnp.max(jnp.abs(q_q / (1.0 + dq_q)))), lam=lam,
                                              det_ratio_min=float(jnp.min(ratio)), det_ratio_max=float(jnp.max(ratio)))
 
@@ -488,18 +482,19 @@ def harmonic_build(seq):
     the end, the moves' backtracking factors and the wall time.
 
     Each round solves for the misfit ``q`` (one ``L_0`` solve), stops once the distance is below
-    :data:`HARMONIC_TOL` or has not fallen by half, and otherwise installs :func:`harmonic_displacement`. Without a
-    field a move is a change of the map and nothing is carried. The solves need the 0-form preconditioners only, which
-    the caller builds before (:func:`mrx.geometry.build_sequence` builds them on the first map, the moves keep them,
-    and all of them are built once on the final map). The phi map's preconditioners kept on the harmonic map for the
-    relaxation slowed every step by 7-14 % (li383, W7-X, HSX boundary meshes, 2026-11-19)."""
+    :data:`HARMONIC_DISTANCE_TOL` or has not fallen by half, and otherwise installs :func:`harmonic_displacement`.
+    Without a field a move is a change of the map and nothing is carried. The solves need the 0-form preconditioners
+    only, which the caller builds before (:func:`mrx.geometry.build_sequence` builds them on the first map, the moves
+    keep them, and all of them are built once on the final map). The phi map's preconditioners kept on the harmonic
+    map for the relaxation slowed every step by 7-14 % (li383, W7-X, HSX boundary meshes, 2026-11-19)."""
     from mrx.nullspace import harmonic_angle, zeta_harmonic_distance
     t0 = time.perf_counter()
     rec = dict(drift=[], lam=[])
     while True:
         q = to_working(harmonic_angle(_angle_space(seq)))
         rec["drift"].append(zeta_harmonic_distance(seq, q)[0])
-        if rec["drift"][-1] < HARMONIC_TOL or (len(rec["drift"]) > 1 and rec["drift"][-1] > 0.5 * rec["drift"][-2]):
+        drift = rec["drift"]
+        if drift[-1] < HARMONIC_DISTANCE_TOL or (len(drift) > 1 and drift[-1] > 0.5 * drift[-2]):
             break
         Phi, r = harmonic_displacement(seq, q)
         seq.set_geometry(frame_geometry(seq, Phi), keep_preconditioners=True)
@@ -533,8 +528,7 @@ def axis_frame(seq, position):
     # the projected functions are smooth on every cell: twice the degree's Gauss points and a margin
     z, w = axis_quadrature(basis, 2 * basis.p + 4)
     omega = 2.0 * np.pi / seq.nfp
-    p = np.asarray(jax.vmap(position)(jnp.asarray(np.stack(np.broadcast_arrays(0.0, 0.0, z), 1), dtype=float)),
-                   dtype=np.float64)
+    p = np.asarray(jax.vmap(position)(_pole(z)), dtype=np.float64)
     c, s = np.cos(-omega * z), np.sin(-omega * z)
     turned = np.stack([c * p[:, 0] - s * p[:, 1], s * p[:, 0] + c * p[:, 1], p[:, 2]], 1)
     a = project_curve(basis, z, w, turned)                                       # (3, n)
@@ -564,12 +558,9 @@ def _cut(position, plane_map, x):
     """``(X1, X2, f, miss)`` at the logical points ``x``: the point of ``position`` on the line ``(r, theta)`` of ``x``
     in the plane of the frame of ``plane_map`` at ``zeta`` of ``x``, its coordinates along ``N`` and ``B`` there,
     the shift ``f = zeta_c - zeta`` of the line's logical ``zeta_c`` at that point, and its distance from the plane.
-    ``zeta_c`` may leave ``[0, 1)``: one field period on is the point turned by ``2 pi / nfp`` about the ``z`` axis."""
+    ``zeta_c`` may leave ``[0, 1)`` (:func:`extended`)."""
     def at(y):
-        k = jnp.floor(y[2])
-        P = position(y.at[2].add(-k))
-        a = 2.0 * jnp.pi * k / plane_map.nfp
-        return jnp.array([jnp.cos(a) * P[0] - jnp.sin(a) * P[1], jnp.sin(a) * P[0] + jnp.cos(a) * P[1], P[2]])
+        return extended(position, plane_map.nfp, y)
 
     def one(xq):
         o, e1, e2 = plane_map.plane(xq[2])
@@ -631,8 +622,8 @@ def axis_normal_map(seq, position):
     ``frame_degree``, ``curve_error``), the tilt of
     the surfaces ``zeta = const`` against the axis before and after, in degrees (:func:`section_tilt`, the largest
     over the Greville planes), the largest ``|f|`` in field periods, the largest distance of a cut point from its
-    plane, the symmetry defect (:func:`mrx.symmetry.stellarator_symmetry_defect`), the range of ``det DPhi`` at the
-    sample points of :func:`mrx.equilibria.build_map` and its smallest value at the quadrature points, and the wall
+    plane, the symmetry defect and the range of ``det DPhi`` at the sample points of :func:`mrx.equilibria.map_checks`
+    and its smallest value at the quadrature points, and the wall
     time."""
     t0 = time.perf_counter()
     bases = seq.basis_0.Lambda
@@ -652,15 +643,12 @@ def axis_normal_map(seq, position):
     Phi = plane_map.with_coordinates(X1, X2, jnp.zeros_like(X1))
     J = np.asarray(frame_geometry(seq, Phi).jacobian_j)
     planes = g[2]
-    rng = np.random.default_rng(0)
-    pts = jnp.asarray(np.column_stack([rng.uniform(0.15, 1.0, 64), rng.uniform(0.0, 1.0, 64),
-                                       rng.uniform(0.0, 1.0, 64)]))
-    d = np.asarray(jax.vmap(lambda y: det33(jax.jacfwd(Phi)(y)))(pts))
+    det_range, symmetry_defect = map_checks(Phi)
     info = dict(frame_splines=int(frame.shape[2]), frame_degree=axis_basis(bases[2]).p, curve_error=curve_error,
                 tilt_before=float(section_tilt(position, planes).max()),
                 tilt_after=float(section_tilt(Phi, planes).max()), shift_max=float(np.abs(v[..., 2]).max()),
-                plane_miss=float(v[..., 3].max()), symmetry_defect=float(stellarator_symmetry_defect(Phi, pts)),
-                det_range=(float(d.min()), float(d.max())), det_quadrature_min=float(J.min()),
+                plane_miss=float(v[..., 3].max()), symmetry_defect=symmetry_defect, det_range=det_range,
+                det_quadrature_min=float(J.min()),
                 seconds=time.perf_counter() - t0)
     if not J.min() > 0:
         raise RuntimeError(f"det DPhi of the map cut by the planes normal to its axis in [{J.min():.3e}, "

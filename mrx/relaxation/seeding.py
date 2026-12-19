@@ -23,16 +23,17 @@ choice left.
 from __future__ import annotations
 
 import warnings
+from functools import partial
 from math import gcd
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mrx.differential_forms import DiscreteFunction
+from mrx.diagnostics.poincare import field_values, logical_field
 from mrx.equilibria import StateField
-from mrx.flux_label import enclosed_flux, flux_label
-from mrx.relaxation.shells import LABEL_TOL
+from mrx.flux_label import ANISOTROPY, enclosed_flux, mean_transform
+from mrx.relaxation.shells import label
 from mrx.relaxation.twist import iota_fit
 from mrx.spline_bases import basis_table
 
@@ -54,23 +55,25 @@ def resonances(iota_lo, iota_hi, nfp, m_max):
     return out
 
 
-def _iota_sign(odd, Bq):
-    """The sign of the field's iota (ratio of poloidal to toroidal flux), from its quadrature values ``Bq``."""
-    w = odd.quad.w
-    return float(jnp.sign(jnp.sum(w * Bq[:, 1]) / jnp.sum(w * Bq[:, 2])))
+@partial(jax.jit, static_argnames=("deg",))
+def _turns(deg, series, nfp, x):
+    """The state's series ``series`` of degree ``deg`` (the arrays of a block of :class:`mrx.equilibria.StateField`)
+    at the logical points ``x``, divided by ``2 pi``: the angle ``lambda`` in turns."""
+    return jax.vmap(StateField(dict(series, deg=deg), nfp))(x) / (2.0 * jnp.pi)
 
 
 def parallel_seed(seq, B, m, n, a_q):
     """One seed ``dB = curl(A B / |B|)`` on the field ``B``, with ``A = a cos(2 pi (m theta - sigma n zeta))``.
 
-    ``a_q`` are the values of the profile at the quadrature points and ``sigma`` is the sign of the field's iota.
+    ``a_q`` are the values of the profile at the quadrature points and ``sigma`` is the sign of the field's mean
+    transform (:func:`mrx.flux_label.mean_transform`).
     ``dB`` is a 2-form with zero normal component on the wall and exactly zero divergence."""
     odd = seq.odd
     Bq = odd.evaluate_at_quadrature(B, 2)                  # det(DPhi) B^i, shape (n_q, 3)
     g_B = jnp.einsum('qij,qj->qi', odd.metric_jkl, Bq)                     # g_ij B^j times det(DPhi)
     Bhat_cov = g_B / jnp.sqrt(jnp.einsum('qi,qi->q', g_B, Bq))[:, None]    # B_i / |B|, det(DPhi) cancels
     x = odd.quad.x
-    A_par = (a_q * jnp.cos(2.0 * jnp.pi * (m * x[:, 1] - _iota_sign(odd, Bq) * n * x[:, 2])))
+    A_par = (a_q * jnp.cos(2.0 * jnp.pi * (m * x[:, 1] - float(jnp.sign(mean_transform(seq, Bq))) * n * x[:, 2])))
     # project A B / |B| onto the 1-forms with zero tangential trace, so that its curl is divergence-free
     load = odd.vector_load_values(A_par[:, None] * Bhat_cov, 1, 1)
     return odd.G[1] @ odd.M[1].solve(load)
@@ -95,13 +98,12 @@ def energy_seed(seq, B, iotas=None, amplitudes=None, scale=1.0, verbose=True, T=
     odd = seq.odd                     # the field's parity view (the sequence itself without stellarator symmetry)
     rb = seq.basis_0.bases[0].bases[0]                         # the radial basis
     h_r = 1.0 / (rb.n - rb.p)
-    lam_h = StateField(seq.equilibrium["LA"], nfp)
-    lam = lambda x: lam_h(x) / (2.0 * jnp.pi)   # noqa: E731  (lambda in turns)
     if T is None:
-        T, info = flux_label(seq, odd.evaluate_at_quadrature(B, 2), tol=LABEL_TOL)
+        s_q, T, info = label(seq, B, ANISOTROPY)
         if verbose:
             print(f"[seed] flux label CG {int(info)}", flush=True)
-    s_q = enclosed_flux(seq, T, odd.evaluate_at_quadrature(B, 2))
+    else:
+        s_q = enclosed_flux(seq, T, odd.evaluate_at_quadrature(B, 2))
     iota_s = iota_fit(seq, B, s_q)                            # per full turn, a spline in s
     diota_s = iota_s.derivative()
     rr = np.linspace(1e-3, 1.0, 40001)                        # x = sqrt(s)
@@ -157,10 +159,6 @@ def energy_seed(seq, B, iotas=None, amplitudes=None, scale=1.0, verbose=True, T=
     # Fourier coefficient of dr/dzeta = B^r / B^zeta in the straight-field-line angle theta* = theta + lambda.
     # Since det(DPhi) B^zeta = Psi' (1 + d lambda / d theta) cancels the Jacobian of theta -> theta*, the sum over
     # the uniform theta grid needs no weights.
-    @jax.jit
-    def two_form(dof, x):
-        return jax.vmap(DiscreteFunction(dof, seq.basis_2, odd.E(2)))(x)
-
     def on_grid(f, *args):
         return jnp.concatenate([f(*args, x[k:k + BATCH]) for k in range(0, len(x), BATCH)])
 
@@ -168,12 +166,13 @@ def energy_seed(seq, B, iotas=None, amplitudes=None, scale=1.0, verbose=True, T=
     R, TH, ZE = jnp.meshgrid(rg, jnp.arange(N_THETA) / N_THETA, jnp.arange(N_ZETA) / N_ZETA, indexing="ij")
     x = jnp.stack([R.ravel(), TH.ravel(), ZE.ravel()], axis=1)
     shape = (N_R, N_THETA, N_ZETA)
-    lam_x = on_grid(jax.jit(jax.vmap(lam))).reshape(shape)
-    Bz = on_grid(two_form, B)[:, 2].reshape(shape).mean(axis=(1, 2))
-    s = _iota_sign(odd, odd.evaluate_at_quadrature(B, 2))
+    LA = seq.equilibrium["LA"]
+    lam_x = on_grid(_turns, LA["deg"], {k: LA[k] for k in ("cos", "sin", "m", "n", "T")}, nfp).reshape(shape)
+    Bz = on_grid(field_values, *logical_field(seq, B))[:, 2].reshape(shape).mean(axis=(1, 2))
+    s = float(jnp.sign(mean_transform(seq, odd.evaluate_at_quadrature(B, 2))))
 
     def normal_field(dBc, m, n, r0):
-        br = on_grid(two_form, dBc)[:, 0].reshape(shape)
+        br = on_grid(field_values, *logical_field(seq, dBc))[:, 0].reshape(shape)
         # twice the complex coefficient of A cos(m theta* - s n zeta) is its peak amplitude A
         cr = 2.0 * (br * jnp.exp(-2j * jnp.pi * (m * (TH + lam_x) - s * n * ZE))).mean(axis=(1, 2))
         c = jnp.interp(r0, rg, cr.real) + 1j * jnp.interp(r0, rg, cr.imag)

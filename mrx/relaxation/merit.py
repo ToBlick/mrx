@@ -14,7 +14,6 @@ the Newton step relative to the field and one tolerance judges every block.
 :func:`merit` the merit of the blocks' squared norms. ``relax.py`` takes the blocks from
 :func:`mrx.relaxation.newton.target_rows`.
 """
-import equinox as eqx
 import jax.numpy as jnp
 from jax.scipy.sparse.linalg import cg
 
@@ -28,7 +27,6 @@ STALL_FACTOR = 0.9
 STEP_NORM_TOL, STEP_NORM_MAXITER = 1e-3, 1000
 
 
-@eqx.filter_jit
 def potential_d(seq, atom, a):
     """``a^T D a`` for the potential ``a`` of a step, the force block of the merit's ``D``: the inverse of the spline atom
     ``atom`` of the Gauss-Newton operator, applied by conjugate gradients on it to :data:`STEP_NORM_TOL`. The atom is

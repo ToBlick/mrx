@@ -1,9 +1,10 @@
 """The flux label of a field with nested surfaces is its normalised toroidal flux.
 
-The projected exact field of shearedE is tangent to the logical surfaces ``r = const`` of the wout, Landreman's
-surfaces ``rho = const``. So the anisotropic-diffusion temperature (:func:`mrx.flux_label.flux_label`) is constant on
-every radial quadrature layer up to the anisotropy and falls from the axis to the wall, and the flux it encloses
-(:func:`mrx.flux_label.enclosed_flux`) is the exact normalised toroidal flux ``s`` to the discretisation.
+The projected exact field of the Solov'ev tokamak (the ``seq`` fixture, (12,16,8), p = 2) is tangent to the logical
+surfaces ``r = const`` of its wout, the tokamak's flux surfaces. So the anisotropic-diffusion temperature
+(:func:`mrx.flux_label.flux_label`) is constant on every radial quadrature layer up to the anisotropy and falls from
+the axis to the wall, and the flux it encloses (:func:`mrx.flux_label.enclosed_flux`) is the exact normalised
+toroidal flux ``s`` to the discretisation.
 
 The prescribed pressure takes the label as its radial coordinate, solved to a loose tolerance and warm-started from
 the label of the field before. Neither may move it by more than a small multiple of that tolerance.
@@ -32,8 +33,8 @@ MEAN_IOTA = 1e-5
 
 def test_flux_label_is_the_toroidal_flux(eq, seq, b0):
     """``T`` is constant on the radial layers up to the anisotropy and falls to the wall, the label against the exact
-    ``s`` of shearedE at the quadrature points is within :data:`S_RMS` in the volume rms, and the label spline is 1
-    and 0 at the extreme coefficients of ``T`` to round-off."""
+    ``s`` of the Solov'ev tokamak at the quadrature points is within :data:`S_RMS` in the volume rms, and the label
+    spline is 1 and 0 at the extreme coefficients of ``T`` to round-off."""
     B_jk = seq.odd.evaluate_at_quadrature(b0, 2)
     T, info = flux_label(seq, B_jk, anisotropy=1e-5)
     assert int(info) > 0

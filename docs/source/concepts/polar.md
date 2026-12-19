@@ -120,8 +120,7 @@ graded space on the rings with fewer theta cells than the wall, where it is
 one block `R^T R` per ring and zeta layer (`gram_inverse` in
 `mrx/extraction_operators.py`). The graded spaces form an exact subcomplex,
 so the result is the exact derivative there too. The sequence stores grad,
-curl and div as `seq.g0_grad`, `seq.g1_curl` and `seq.g2_div`, keyed by
-`dirichlet`.
+curl and div as `seq.polar_derivative`, keyed by `(k, dirichlet)`.
 
 `seq.G[k] @ v` (and `seq.G[k].T @ w`) applies the derivative of degree k.
 `curl grad` and `div curl` are zero to round-off

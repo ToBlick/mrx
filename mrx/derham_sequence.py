@@ -47,15 +47,15 @@ therefore reuses the compiled programs, while changing a static attribute during
 them. To change the resolution, build a new sequence.
 """
 import copy
+import dataclasses
 
-import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
 
 import mrx
 import mrx.operators as op
-from mrx.differential_forms import DifferentialForm
+from mrx.differential_forms import DERIV_AXES, DifferentialForm
 from mrx.extraction_operators import (build_extraction, conforming_restriction, core_gram_inverse, dirichlet_dofs,
                                       gram_blocks)
 from mrx.geometry import SYMMETRIES, SequenceGeometry, map_jacobian_at
@@ -115,7 +115,8 @@ class DeRhamSequence():
     the parity views :attr:`even` and :attr:`odd` of a half-period sequence.
 
     Attributes:
-        basis_0 .. basis_3: the k-form bases (:class:`~mrx.differential_forms.DifferentialForm`).
+        basis_0 .. basis_3: the k-form bases (:class:`~mrx.differential_forms.DifferentialForm`), also as the
+            tuple :attr:`forms`.
         quad: the :class:`~mrx.quadrature.QuadratureRule`.
         half_period: whether the quadrature covers only half the zeta period (:mod:`mrx.symmetry`).
         geometry: the installed geometry (:meth:`set_geometry_from_map`), ``None`` before the first map.
@@ -186,7 +187,7 @@ class DeRhamSequence():
         self.reduction = None
         self.extraction, self.core = self._extractions()
         # the position of each Dirichlet DoF among the free DoFs, per degree (restrict and extend)
-        forms = (self.basis_0, self.basis_1, self.basis_2, self.basis_3)
+        forms = self.forms
         self._dirichlet_dofs = {k: jnp.asarray(dirichlet_dofs(forms[k], self.theta_counts, self.extraction[(k, False)],
                                                               self.extraction[(k, True)], K))
                                 for k in range(4)}
@@ -207,9 +208,9 @@ class DeRhamSequence():
 
         #: grad, curl, div on the raw tensor-product coefficients (:mod:`mrx.incidence`)
         self.incidence = tuple(build_matrixfree_incidence(self, k) for k in range(3))
-        # grad, curl and div on the extracted DoFs of the free (False) and Dirichlet (True) spaces
-        self.g0_grad, self.g1_curl, self.g2_div = ({d: build_polar_derivative(self, k, d) for d in (False, True)}
-                                                   for k in range(3))
+        #: grad, curl and div (k = 0, 1, 2) on the extracted DoFs of the free and the Dirichlet spaces, per
+        #: ``(k, dirichlet)``
+        self.polar_derivative = {(k, d): build_polar_derivative(self, k, d) for k in range(3) for d in (False, True)}
         self.mass_plan = {k: mass_plan(self, k) for k in range(4)}
         self.projection_plan = {pair: projection_plan(self, *pair)
                                 for pair in ((1, 2), (2, 1), (0, 3), (3, 0))}
@@ -225,7 +226,7 @@ class DeRhamSequence():
     def _extractions(self):
         """The extraction operators and their axis rows for every ``(k, dirichlet)``."""
         built = {(k, d): build_extraction(form, d, self.theta_counts, self.axis_order)
-                 for k, form in enumerate((self.basis_0, self.basis_1, self.basis_2, self.basis_3))
+                 for k, form in enumerate(self.forms)
                  for d in (False, True)}
         return {key: e for key, (e, _) in built.items()}, {key: c for key, (_, c) in built.items()}
 
@@ -235,7 +236,7 @@ class DeRhamSequence():
         (k = 1, 2), which are pulled back here."""
         f_jk = jax.lax.map(f, self.quad.x, batch_size=mrx.MAP_BATCH_SIZE_INNER)
         if k in (0, 3):
-            return self._scalar_load_values(jnp.reshape(f_jk, (-1,)), k)
+            return self.scalar_load_values(jnp.reshape(f_jk, (-1,)), k)
         # covariant components DPhi^T f. DPhi is not stored on the geometry, so it is recomputed here
         return self.vector_load_values(jnp.einsum('qji,qj->qi', map_jacobian_at(self.map, self.quad.x), f_jk), 1, k)
 
@@ -409,6 +410,11 @@ class DeRhamSequence():
             view.geometry, view.operators = view._base.geometry, stale(view)
 
     @property
+    def forms(self):
+        """The k-form bases ``(basis_0, basis_1, basis_2, basis_3)``, indexed by ``k``."""
+        return (self.basis_0, self.basis_1, self.basis_2, self.basis_3)
+
+    @property
     def odd(self):
         """The sequence reduced to the fields odd under the stellarator rotation (``B``, ``A``, ``J``, ``E``, ``H``)."""
         return self.parity_view(-1)
@@ -443,37 +449,32 @@ class DeRhamSequence():
         for key in self.extraction:
             view.extraction[key], view.reduction[key], view.core[key] = parity_extraction(self, *key, s)
         X = view.reduction
-        view.g0_grad = {d: reduce_operator(X[(1, d)], g, X[(0, d)]) for d, g in self.g0_grad.items()}
-        view.g1_curl = {d: reduce_operator(X[(2, d)], g, X[(1, d)]) for d, g in self.g1_curl.items()}
-        view.g2_div = {d: reduce_operator(X[(3, d)], g, X[(2, d)]) for d, g in self.g2_div.items()}
+        view.polar_derivative = {(k, d): reduce_operator(X[(k + 1, d)], g, X[(k, d)])
+                                 for (k, d), g in self.polar_derivative.items()}
         view._dirichlet_dofs = {
             k: jnp.asarray(reduced_dirichlet_dofs(X[(k, False)], X[(k, True)], np.asarray(index)))
             for k, index in self._dirichlet_dofs.items()}
         return view
 
-    def build_preconditioners(self, mass_atom="slab", laplacian_atom="lumping", degrees=(0, 1, 2, 3)):
-        """Build the mass and Laplacian preconditioners of every space for the installed geometry,
-        install them as :attr:`operators` and return them. ``mass_atom`` selects the mass
-        preconditioner of ``k = 1, 2``, one of :data:`mrx.operators.MASS_ATOMS`, and ``laplacian_atom``
-        whether the co-closed 2-form solves use the multigrid, one of :data:`mrx.operators.LAPLACIAN_ATOMS`. The harmonic forms stay zero until
+    def build_preconditioners(self, degrees=(0, 1, 2, 3)):
+        """Build the mass and Laplacian preconditioners of every space for the installed geometry
+        (:func:`mrx.operators.assemble_preconditioners`), install them as :attr:`operators` and return them. The
+        harmonic forms stay zero until
         :func:`mrx.nullspace.compute_nullspaces` runs. Only the spaces of the form degrees ``degrees`` get
         preconditioners: the solves of the 0-forms alone, before a map is final, need only ``(0,)``. Needs
         ``n_r >= p + 2``."""
         self._require_geometry()
         if self.parity is not None:
-            # a parity view reuses the preconditioners of the full sequence, restricted to its space
-            base = self._base.operators
-            if base is None:
-                base = self._base.build_preconditioners(mass_atom, laplacian_atom, degrees)
-            ops = op.new_operators(self)
-            ops = eqx.tree_at(lambda o: (o.mass_lumping, o.laplacian_lumping, o.mass_model, o.stiffness), ops,
-                              tuple({key: ReducedAtom(atom, self.reduction[key]) for key, atom in atoms.items()}
-                                    for atoms in (base.mass_lumping, base.laplacian_lumping, base.mass_model,
-                                                  base.stiffness)),
-                              is_leaf=lambda x: x is None or isinstance(x, dict))
+            # a parity view reuses the preconditioners of the full sequence, restricted to its space. The full
+            # sequence's build_preconditioners builds its views.
+            base = self._base._require_operators()
+            mass, laplacian, model = ({key: ReducedAtom(atom, self.reduction[key]) for key, atom in atoms.items()}
+                                      for atoms in (base.mass_lumping, base.laplacian_lumping, base.mass_model))
+            ops = dataclasses.replace(op.new_operators(self), mass_lumping=mass, laplacian_lumping=laplacian,
+                                      mass_model=model)
             self.operators = ops
             return ops
-        ops = op.assemble_preconditioners(self, op.new_operators(self), mass_atom, laplacian_atom, degrees)
+        ops = op.assemble_preconditioners(self, op.new_operators(self), degrees)
         self.operators = ops
         if self.half_period:
             for view in (self.odd, self.even):
@@ -490,11 +491,19 @@ class DeRhamSequence():
             raise ValueError('no operator bundle: call seq.build_preconditioners() after set_geometry_from_map')
         return self.operators
 
-    def _form_comp_info(self, k):
-        """The 1-D basis tables at the quadrature points for each component of the k-forms."""
-        form = (self.basis_0, self.basis_1, self.basis_2, self.basis_3)[k]
-        return [(c, *((self.d_basis_jk if a in form.derivative_axes(c) else self.basis_jk)[a] for a in range(3)))
-                for c in range(len(form.shape))]
+    def _form_comp_info(self, k, axis=None, d_tables=None):
+        """The 1-D basis tables at the quadrature points for each component ``c`` of the k-forms, as
+        ``(c, T_0, T_1, T_2)``. Component ``c`` uses the derivative splines on its derivative axes and the splines
+        on the others. With ``axis`` given, the table of that axis is replaced by its derivative along the axis,
+        taken from ``d_tables = (derivatives of the splines, derivatives of the derivative splines)`` of that axis,
+        so that the tables evaluate the derivative of each component along ``axis``."""
+        out = []
+        for c, deriv in enumerate(DERIV_AXES[k]):
+            tables = [(self.d_basis_jk if a in deriv else self.basis_jk)[a] for a in range(3)]
+            if axis is not None:
+                tables[axis] = d_tables[axis in deriv]
+            out.append((c, *tables))
+        return out
 
     def _integrate(self, f_jk, n):
         """The integrals of the quadrature values ``f_jk`` (weights included) against the n-form basis. A
@@ -516,22 +525,20 @@ class DeRhamSequence():
         """The L2 norm ``sqrt(v^T M_k v)`` of the k-form ``v``."""
         return jnp.sqrt(self.l2_norm_sq(v, k))
 
-    def leray(self, v, k=2, p_guess=None, sigma_guess=None):
+    def leray(self, v, k=2):
         """``(v_out, p)``: the weakly divergence-free part ``v_out = v - grad p`` of a 1- or 2-form.
 
         For ``k = 2``, ``p`` is a 3-form from the k = 3 Hodge split, whose second unknown is
         ``sigma = v - v_out``. On the Dirichlet sequence ``v . n = 0`` and ``p`` is the pressure of the
-        force. ``p_guess`` and ``sigma_guess`` (the previous ``v - v_out``) warm-start the solve. For ``k = 1``, ``p`` is a 0-form from the k = 0
+        force. For ``k = 1``, ``p`` is a 0-form from the k = 0
         Laplacian. On ``seq.free`` it satisfies ``dp/dn = v . n`` up to a constant, on the Dirichlet
         sequence ``p = 0`` on the wall (the weak pressure).
         """
-        # The solves return q = -p (sigma = -grad q). p and p_guess carry the physical sign.
+        # The solves return q = -p (sigma = -grad q)
         if k == 2:
-            p_guess = jnp.zeros(self.n(3)) if p_guess is None else p_guess
-            q, sigma, _ = op._hodge_split(self, self.D[2] @ v, 3, -p_guess, guess_lower=sigma_guess)
+            q, sigma, _ = op._hodge_split(self, self.D[2] @ v, 3, None)
             return to_working(v - sigma), to_working(-q)
-        p_guess = jnp.zeros(self.n(0)) if p_guess is None else p_guess
-        q = self.L[0].solve(-(self.D[0].T @ v), guess=-p_guess)
+        q = self.L[0].solve(-(self.D[0].T @ v))
         return v + self.G[0] @ q, -q
 
     # --- evaluation and products of fields ------------------------------------------
@@ -546,9 +553,7 @@ class DeRhamSequence():
         """The reference components of the k-form ``dofs`` at the quadrature points, shape
         ``(n_q, 3)`` for ``k = 1, 2`` and ``(n_q, 1)`` for ``k = 0, 3``. These are the inputs of
         the ``*_load_values`` methods."""
-        form = (self.basis_0, self.basis_1, self.basis_2, self.basis_3)[k]
-        return evaluate_at_xq(self.E(k).T @ dofs, self._form_comp_info(k), list(form.shape),
-                              self.quad.shape, 3 if k in (1, 2) else 1)
+        return evaluate_at_xq(self.E(k).T @ dofs, self._form_comp_info(k), 3 if k in (1, 2) else 1)
 
     def cross_product_load_values(self, w_jk, u_jk, n, m, k):
         """The integrals of ``w x u`` against the n-form basis, from the quadrature values
@@ -576,7 +581,7 @@ class DeRhamSequence():
             rep = 2
         return self.vector_load_values(c, rep, n)
 
-    def _scalar_load_values(self, s_jk, n):
+    def scalar_load_values(self, s_jk, n):
         """The integrals of the scalar ``s_jk`` (values at the quadrature points) against the n-form basis, n = 0, 3."""
         weight = self.quad.w * self.jacobian_j if n == 0 else self.quad.w
         return self._integrate((s_jk * weight)[:, None], n)
@@ -604,7 +609,7 @@ class DeRhamSequence():
             s_jk = jnp.einsum('jk,jkl,jl->j', w_jk, self.metric_jkl, u_jk) / self.jacobian_j ** 2
         else:
             s_jk = jnp.sum(w_jk * u_jk, axis=1) / self.jacobian_j
-        return self._scalar_load_values(s_jk, n)
+        return self.scalar_load_values(s_jk, n)
 
 
 # ``_base`` (the full sequence behind a parity view) is static. As a pytree child it would

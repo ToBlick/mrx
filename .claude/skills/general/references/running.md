@@ -43,26 +43,15 @@ pass in both. The suite is compile-bound, its XLA cache is `$MRX_DATA/cache/xla`
 
 ## relax.py
 
-`python scripts/relax.py --help` lists all flags. Defaults, from `mrx/relaxation/config.py`:
-
-| group | flags (defaults) |
-|---|---|
-| geometry | `--geometry.path`, `.symmetry` (stellarator), `.resolution` (32 64 64), `.spline-degree` (2), `.knots-r/theta/zeta`, `.graded` (off), `.map-theta`, `.precision` (float64), `.solve-tol` (1e-8), `.solve-maxiter` (2000), `.max-batch` |
-| seed | `--seed/--no-seed`, `--seed.iotas`, `--seed.amplitudes`, `--seed.scale` |
-| descent | `--descent.method {newton,gradient}` (newton) |
-| newton | `--newton.penalty` (3), `--newton.tol` (0.1), `--newton.maxiter` (300), `--newton.mass-solve-tol` (1e-6) |
-| budget | `--budget.steps` (100 Newton, 2000 gradient), `--budget.chunk` (10 / 200), `--tol` (1e-5, the merit), `--output.no-compile-cache` |
-| drive | `--drive.resistivity`, `--drive.reference`, `--drive.reference-smoothing` (0.1), `--drive.chain`, `--drive.eps` |
-| output | `--output.out`, `--output.restart` |
-
-Tuples take spaces (`--geometry.resolution 16 32 32`). Check the defaults in `config.py` before
+`python scripts/relax.py --help` lists all flags with their defaults. `docs/source/relaxation.md` "Run" has them
+by group. Tuples take spaces (`--geometry.resolution 16 32 32`). Check the defaults in `config.py` before
 quoting them. What `relax.json` and the checkpoints hold, and what a healthy ideal run looks like:
 `docs/source/relaxation.md` "Output".
 
 ## Resolution and degree
 
 Use the graded meshes of the research record (li383 (32,44,20), (48,64,24), (64,80,32), W7-X (32,64,36)). 
-Unit tests (16,32,12), tutorials (12,16,16).
+Unit tests: the Solov'ev tokamak at (12,16,8) and shearedE at (12,16,12) (`test/conftest.py`). Tutorials (12,16,16).
 
 ## Tutorials
 

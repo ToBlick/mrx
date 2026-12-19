@@ -26,6 +26,7 @@ float64 ([Precision](concepts/precision.md)).
 ## Run the tests
 
 ```bash
+pip install -e ".[test]"
 pytest
 ```
 

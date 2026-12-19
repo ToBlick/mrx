@@ -23,12 +23,13 @@ The profiles are VMEC's (``profile_functions.f``), the types in :data:`PMASS_TYP
 :data:`PCURR_TYPES`. Their argument is the normalised toroidal flux ``s``, so VMEC's ``APHI``, which only places
 VMEC's radial grid, does not enter. ``BLOAT`` stretches the argument of the pressure and the current, as in VMEC.
 
-Not supported, and an error when the namelist asks for it: ``LASYM = T`` (MRX is stellarator symmetric), ``LRFP = T``
-(the poloidal flux as the radial label), ``NCURR`` other than 0 or 1, and ``GAMMA != 0``. With ``GAMMA != 0`` VMEC's
-profile is the mass ``M(s)`` of an adiabatic law and the pressure is ``M(s) / V'(s)^GAMMA``, with ``V'`` the volume
-derivative of the equilibrium VMEC finds. That pressure is not a profile of the namelist alone. VMEC's numerical
-controls (``MPOL``, ``NTOR``, ``NS_ARRAY``, ``FTOL_ARRAY``, ``NITER_ARRAY``, ``DELT``, ``NSTEP``, ``APHI``, the
-preconditioner and the output flags) are not read, and neither is anything else in the namelist.
+Not supported, and an error when the namelist asks for it: ``LASYM = T`` (the reader and the fill take the
+stellarator-symmetric boundary ``RBC``, ``ZBS`` only), ``LRFP = T`` (the poloidal flux as the radial label), ``NCURR``
+other than 0 or 1, and ``GAMMA != 0``. With ``GAMMA != 0`` VMEC's profile is the mass ``M(s)`` of an adiabatic law
+and the pressure is ``M(s) / V'(s)^GAMMA``, with ``V'`` the volume derivative of the equilibrium VMEC finds. That
+pressure is not a profile of the namelist alone. VMEC's numerical controls (``MPOL``, ``NTOR``, ``NS_ARRAY``,
+``FTOL_ARRAY``, ``NITER_ARRAY``, ``DELT``, ``NSTEP``, ``APHI``, the preconditioner and the output flags) are not read,
+and neither is anything else in the namelist.
 
 The angles. VMEC's poloidal angle runs counter-clockwise in the ``(R, Z)`` plane (it flips a clockwise boundary, then
 negates ``AI``), MRX's clockwise, so that ``(r, theta, zeta)`` are right-handed. :meth:`Indata.iota` is the
@@ -36,11 +37,14 @@ transform in MRX's angle. The current does not depend on the poloidal angle.
 """
 from __future__ import annotations
 
+import functools
 import os
 import re
 from dataclasses import dataclass
 
 import numpy as np
+from scipy.interpolate import CubicSpline
+
 TWO_PI = 2.0 * np.pi
 #: VMEC's vacuum permeability, ``4 pi 1e-7`` exactly (``stel_constants``), which converts Pa to T^2 and A to T m.
 MU0 = 4e-7 * np.pi
@@ -114,13 +118,13 @@ def _values(chunk):
     return out
 
 
-def parse_namelist(text, group="indata"):
-    """The assignments of the namelist ``&group`` in ``text``: a dict from the upper-case name to a dict from the
+def parse_namelist(text):
+    """The assignments of the namelist ``&INDATA`` in ``text``: a dict from the upper-case name to a dict from the
     index tuple (empty for an unindexed name) to the list of values, which fill the array from that index on."""
     text = _strip_comments(text)
-    start = re.search(rf"&{group}\b", text, flags=re.IGNORECASE)
+    start = re.search(r"&indata\b", text, flags=re.IGNORECASE)
     if start is None:
-        raise ValueError(f"no &{group.upper()} namelist")
+        raise ValueError("no &INDATA namelist")
     body = text[start.end():]
     end = re.search(r"(^|\s)/\s*($|\n)|&end\b", body, flags=re.IGNORECASE | re.MULTILINE)
     body = body if end is None else body[:end.start()]
@@ -159,11 +163,6 @@ def _vector(nl, name, lower):
     for i, v in pos.items():
         out[i - lower] = v
     return out
-
-
-def _aux(nl, name):
-    """A knot array ``*_AUX_S`` or ``*_AUX_F``. VMEC takes the knots up to the first that does not increase."""
-    return _vector(nl, name, 1)
 
 
 def _knots(s, f):
@@ -284,33 +283,12 @@ def _cossq_count(c):
     return n
 
 
-def _sum_cossq_s(c, x):
-    """``I(x)`` of ``c0`` cos^2 windows of the current density evenly placed in ``s`` (J. Geiger), wave ``i`` peaked
-    at ``(i - 1) dx``, ``dx = 1 / (c0 - 1)``, integrated in closed form."""
+def _sum_cossq(c, x, sqrt_s):
+    """``I(x)`` of ``c0`` cos^2 windows of the current density evenly placed in ``s`` (J. Geiger), or in ``sqrt(s)``
+    with ``sqrt_s``, wave ``i`` peaked at ``(i - 1) dx``, ``dx = 1 / (c0 - 1)``, integrated in closed form."""
     n = _cossq_count(c)
     c = _padded(c, max(21, n + 1))
-    dx = 1.0 / (n - 1.0) if n > 1 else np.inf
-    reached = np.zeros_like(x)                  # no window reached at the axis, I(0) = 0
-    win = []
-    for i in range(1, n + 1):
-        xi = (i - 1) * dx
-        within = (x > max(0.0, xi - dx)) & (x <= min(xi + dx, 1.0))
-        win.append((within, xi))
-        reached = np.where(within, float(i), reached)
-    total = np.zeros_like(x)
-    for i, (within, xi) in enumerate(win, start=1):
-        wave = np.sin(np.pi * (x - xi) / dx) * dx / np.pi
-        partial = 0.5 * c[i] * (x + wave) if i == 1 else 0.5 * c[i] * (x - xi + dx + wave)
-        complete = 0.5 * c[i] * dx if i == 1 else c[i] * dx
-        total = total + np.where(i <= reached, np.where(within, partial, complete), 0.0)
-    return total
-
-
-def _sum_cossq_sqrts(c, x):
-    """The windows of :func:`_sum_cossq_s` placed in ``sqrt(s)``."""
-    n = _cossq_count(c)
-    c = _padded(c, max(21, n + 1))
-    root = np.sqrt(x)
+    y = np.sqrt(x) if sqrt_s else x             # the coordinate of the windows
     dx = 1.0 / (n - 1.0) if n > 1 else np.inf
     dx2, pi2 = dx * dx, np.pi * np.pi
     reached = np.zeros_like(x)                  # no window reached at the axis, I(0) = 0
@@ -318,17 +296,22 @@ def _sum_cossq_sqrts(c, x):
     for i in range(1, n + 1):
         xi = (i - 1) * dx
         start = max(0.0, xi - dx)
-        within = (root > start) & (root <= min(xi + dx, 1.0))
+        within = (y > start) & (y <= min(xi + dx, 1.0))
         win.append((within, xi, start))
         reached = np.where(within, float(i), reached)
     total = np.zeros_like(x)
     for i, (within, xi, start) in enumerate(win, start=1):
-        phase = np.pi * (root - xi) / dx
-        if i == 1:
-            partial = c[i] * (0.25 * x + dx / TWO_PI * root * np.sin(phase) + dx2 / (2.0 * pi2) * (np.cos(phase) - 1.0))
+        if not sqrt_s:
+            wave = np.sin(np.pi * (x - xi) / dx) * dx / np.pi
+            partial = 0.5 * c[i] * (x + wave) if i == 1 else 0.5 * c[i] * (x - xi + dx + wave)
+            complete = 0.5 * c[i] * dx if i == 1 else c[i] * dx
+        elif i == 1:
+            phase = np.pi * (y - xi) / dx
+            partial = c[i] * (0.25 * x + dx / TWO_PI * y * np.sin(phase) + dx2 / (2.0 * pi2) * (np.cos(phase) - 1.0))
             complete = c[i] * (0.25 - 1.0 / pi2) * dx2
         else:
-            partial = c[i] * (0.25 * x + dx / TWO_PI * root * np.sin(phase) + dx2 / (2.0 * pi2) * np.cos(phase)
+            phase = np.pi * (y - xi) / dx
+            partial = c[i] * (0.25 * x + dx / TWO_PI * y * np.sin(phase) + dx2 / (2.0 * pi2) * np.cos(phase)
                               - 0.25 * start ** 2 + dx2 / (2.0 * pi2))
             complete = c[i] * dx * xi
         total = total + np.where(i <= reached, np.where(within, partial, complete), 0.0)
@@ -372,7 +355,6 @@ def _power_series_i(c, x):
 def _cubic_spline(s, f, x, integrate):
     """VMEC's ``spline_cubic`` through the knots: the cubic spline with the end slopes of the parabolas through the
     three end knots, or its integral from ``s[0]``. ``x`` is clipped to the knots."""
-    from scipy.interpolate import CubicSpline  # noqa: PLC0415
     if s.size == 2:
         slope = (f[1] - f[0]) / (s[1] - s[0])
         ends = (slope, slope)
@@ -447,7 +429,8 @@ _PIOTA = {"power_series": _poly, "sum_atan": _sum_atan, "nice_quadratic": _nice_
 _PCURR = {"power_series": _power_series_current, "power_series_i": _power_series_i,
           "two_power": _integrated(_two_power), "two_power_gs": _integrated(_two_power_gs),
           "gauss_trunc": _integrated(_gauss_trunc_current), "sum_atan": _sum_atan, "rational": _rational,
-          "sum_cossq_s": _sum_cossq_s, "sum_cossq_sqrts": _sum_cossq_sqrts, "sum_cossq_s_free": _sum_cossq_s_free,
+          "sum_cossq_s": functools.partial(_sum_cossq, sqrt_s=False),
+          "sum_cossq_sqrts": functools.partial(_sum_cossq, sqrt_s=True), "sum_cossq_s_free": _sum_cossq_s_free,
           "pedestal": _pedestal_current}
 
 
@@ -473,32 +456,39 @@ def profile(kind, table, c, aux_s, aux_f, x):
 
 
 @dataclass(frozen=True)
+class _Profile:
+    """One profile of the namelist: its table (``"pmass"``, ``"piota"`` or ``"pcurr"``), its type (``PMASS_TYPE``),
+    its coefficients (``AM``) and its knots (``AM_AUX_S``, ``AM_AUX_F``)."""
+    table: str
+    kind: str
+    c: np.ndarray
+    aux_s: np.ndarray
+    aux_f: np.ndarray
+
+    def __call__(self, x):
+        """The profile at the points ``x`` of ``[0, 1]`` (:func:`profile`)."""
+        return profile(self.kind, self.table, self.c, self.aux_s, self.aux_f, x)
+
+
+@dataclass(frozen=True)
 class Indata:
     """The profiles of a VMEC input namelist (:func:`read_indata`). Fields are the namelist's values in VMEC's units,
-    arrays from VMEC's first index (``AM(0)``, ``AM_AUX_S(1)``). ``flip`` says whether VMEC flips the namelist's
+    arrays from VMEC's first index (``AM(0)``, ``AM_AUX_S(1)``). The pressure, the current and the transform are each
+    one profile, ``pmass``, ``pcurr`` and ``piota``. ``flip`` says whether VMEC flips the namelist's
     poloidal angle: its boundary runs clockwise (``readin.f``: the product of the sums of the ``m = 1`` coefficients
     of ``RBC`` and ``ZBS`` is negative)."""
     path: str
     nfp: int
     phiedge: float
     flip: bool
-    pmass_type: str
-    am: np.ndarray
-    am_aux_s: np.ndarray
-    am_aux_f: np.ndarray
+    pmass: _Profile
     pres_scale: float
     spres_ped: float
     bloat: float
     ncurr: int
-    pcurr_type: str
-    ac: np.ndarray
-    ac_aux_s: np.ndarray
-    ac_aux_f: np.ndarray
+    pcurr: _Profile
     curtor: float
-    piota_type: str
-    ai: np.ndarray
-    ai_aux_s: np.ndarray
-    ai_aux_f: np.ndarray
+    piota: _Profile
     rbc: dict
     zbs: dict
     raxis_cc: np.ndarray
@@ -531,7 +521,7 @@ class Indata:
         s = np.asarray(s, dtype=np.float64)
 
         def p(x):
-            return MU0 * self.pres_scale * profile(self.pmass_type, "pmass", self.am, self.am_aux_s, self.am_aux_f, x)
+            return MU0 * self.pres_scale * self.pmass(x)
         ped = abs(self.spres_ped)
         out = p(self._x(s))
         return np.where(s > ped, p(self._x(ped)), out) if ped < 1.0 else out
@@ -541,17 +531,17 @@ class Indata:
         scaled to ``CURTOR`` at the edge."""
         if self.curtor == 0.0:
             return np.zeros_like(np.asarray(s, dtype=np.float64))
-        shape = profile(self.pcurr_type, "pcurr", self.ac, self.ac_aux_s, self.ac_aux_f, self._x(s))
-        edge = float(profile(self.pcurr_type, "pcurr", self.ac, self.ac_aux_s, self.ac_aux_f, self._x(1.0)))
+        shape = self.pcurr(self._x(s))
+        edge = float(self.pcurr(self._x(1.0)))
         if edge == 0.0:
-            raise ValueError(f"{self.path}: the current profile {self.pcurr_type} AC = {self.ac} has no net current, "
-                             f"so CURTOR cannot scale it")
+            raise ValueError(f"{self.path}: the current profile {self.pcurr.kind} AC = {self.pcurr.c} has no net "
+                             f"current, so CURTOR cannot scale it")
         return MU0 * self.curtor * shape / edge
 
     def iota(self, s):
         """The rotational transform in MRX's poloidal angle (clockwise), VMEC's ``piota`` negated unless VMEC flips
         the namelist's angle."""
-        value = profile(self.piota_type, "piota", self.ai, self.ai_aux_s, self.ai_aux_f, np.asarray(s, np.float64))
+        value = self.piota(np.asarray(s, np.float64))
         return value if self.flip else -value
 
 
@@ -560,7 +550,8 @@ def read_indata(path):
     with open(path) as fh:
         nl = parse_namelist(fh.read())
     if _scalar(nl, "LASYM", False):
-        raise ValueError(f"{path}: LASYM = T, but MRX is stellarator symmetric (R a cosine and Z a sine series)")
+        raise ValueError(f"{path}: LASYM = T is not supported, the namelist reader and its fill take the "
+                         f"stellarator-symmetric boundary RBC, ZBS only (R a cosine and Z a sine series)")
     if _scalar(nl, "LRFP", False):
         raise ValueError(f"{path}: LRFP = T (the poloidal flux as the radial label) is not supported, MRX's label is the "
                          f"toroidal flux")
@@ -580,17 +571,18 @@ def read_indata(path):
         """The sum of the ``m = 1`` coefficients ``NAME(n, 1)``."""
         return sum(float(vals[0]) for idx, vals in nl.get(name, {}).items() if idx[1:] == (1,))
 
+    def read_profile(table, c):
+        """The profile of ``table`` with the type ``<TABLE>_TYPE`` and the coefficients ``c``, ``c_AUX_S``,
+        ``c_AUX_F``."""
+        return _Profile(table, str(_scalar(nl, f"{table.upper()}_TYPE", "power_series")), _vector(nl, c, 0),
+                        _vector(nl, f"{c}_AUX_S", 1), _vector(nl, f"{c}_AUX_F", 1))
+
     return Indata(
         path=str(path), nfp=int(_scalar(nl, "NFP", 1)), phiedge=float(_scalar(nl, "PHIEDGE", 1.0)),
-        flip=m1_sum("RBC") * m1_sum("ZBS") < 0.0,
-        pmass_type=str(_scalar(nl, "PMASS_TYPE", "power_series")), am=_vector(nl, "AM", 0),
-        am_aux_s=_aux(nl, "AM_AUX_S"), am_aux_f=_aux(nl, "AM_AUX_F"),
+        flip=m1_sum("RBC") * m1_sum("ZBS") < 0.0, pmass=read_profile("pmass", "AM"),
         pres_scale=float(_scalar(nl, "PRES_SCALE", 1.0)), spres_ped=float(_scalar(nl, "SPRES_PED", 1.0)),
-        bloat=float(_scalar(nl, "BLOAT", 1.0)), ncurr=ncurr,
-        pcurr_type=str(_scalar(nl, "PCURR_TYPE", "power_series")), ac=_vector(nl, "AC", 0),
-        ac_aux_s=_aux(nl, "AC_AUX_S"), ac_aux_f=_aux(nl, "AC_AUX_F"), curtor=float(_scalar(nl, "CURTOR", 0.0)),
-        piota_type=str(_scalar(nl, "PIOTA_TYPE", "power_series")), ai=_vector(nl, "AI", 0),
-        ai_aux_s=_aux(nl, "AI_AUX_S"), ai_aux_f=_aux(nl, "AI_AUX_F"), rbc=modes("RBC"), zbs=modes("ZBS"),
+        bloat=float(_scalar(nl, "BLOAT", 1.0)), ncurr=ncurr, pcurr=read_profile("pcurr", "AC"),
+        curtor=float(_scalar(nl, "CURTOR", 0.0)), piota=read_profile("piota", "AI"), rbc=modes("RBC"), zbs=modes("ZBS"),
         raxis_cc=_vector(nl, "RAXIS_CC", 0), zaxis_cs=_vector(nl, "ZAXIS_CS", 0))
 
 

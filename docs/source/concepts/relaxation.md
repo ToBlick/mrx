@@ -22,14 +22,15 @@ The relaxation forms the force by the potential route:
 
 `F` is the divergence-free projection of `J x H`, the Riesz representative of `-grad E` among
 divergence-free fields, with no pressure solve. Every solve is warm-started from the previous step's value.
-`compute_force(B, seq, p_guess, JxB_guess, J_guess, F_guess)` returns the same projection by the Leray
+`compute_force(B, seq)` returns the same projection by the Leray
 route, the k = 3 Hodge split, which also gives the strong pressure `p`. The relaxation does not call it.
 
 ## 2. The step
 
 `TimeStepper(seq, newton, newton_penalty, newton_tol, newton_maxiter, newton_mass_solve_tol, resistivity,
-resistive_reference)`
-is an `eqx.Module` (`ts.with_reference(B)` sets the reference of the drive). `relaxation_step(state)` carries
+resistive_reference, shells, slips)`
+is an `eqx.Module` (`ts.with_reference(B)` sets the reference of the drive, `ts.with_shells(shells)` and
+`ts.with_slips(slips)` the targets' unknowns of the Newton step). `relaxation_step(state)` carries
 the field along a fixed velocity `u` for a time `dt`, `dB/ds = curl E`, `E = Pi_1(u x H)`, and returns `B_{n+1}`, the warm
 starts of the next step and the step's scalars:
 
@@ -114,9 +115,9 @@ part of the force exactly (`G_2 G_1 = 0`), and `h^T load(J x H)` is the
 harmonic part of the force, the derivative of the energy along `h`. The force
 `F` and the residual hold that part too. With stellarator symmetry `h` is odd
 and the force even, so the harmonic part vanishes. The even flows of a
-half-period sequence hold no `h`, and the step is `newton_direction`, the
-first row alone. Without the symmetry the step is `target_direction` with the
-harmonic border, and the trace records the norm of the force's harmonic part
+half-period sequence hold no `h`, and the step (`target_direction`) is the
+first row alone. Without the symmetry it has the harmonic border, and the
+trace records the norm of the force's harmonic part
 (`F_h`) and of the harmonic displacement of each step (`c_h`). The system is
 solved by MINRES, preconditioned by the spline atom on `a` and by
 `1 / (h^T H h)` on `c`, warm-started from the previous potential, until the

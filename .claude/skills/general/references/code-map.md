@@ -11,8 +11,8 @@ Where things are and what they are called. How they work and why is in `design.m
   `Pushforward(f, Phi, k)`. A DoF vector is the concatenation of components, each C-order raveled.
 - `mrx/quadrature.py`: Gauss rules, `quad_points` overrides the default count. Flat points are **r-major**
   (`seq.quad.shape = (nr, nt, nz)`).
-- `mrx/incidence.py`: the exterior derivative `G_k` (entries -1/0/+1), plus the polar stencils `seq.g0_grad`,
-  `seq.g1_curl`, `seq.g2_div`.
+- `mrx/incidence.py`: the exterior derivative `G_k` (entries -1/0/+1), plus the polar stencils
+  `seq.polar_derivative[(k, dirichlet)]`.
 - `mrx/operators.py`: operator objects indexed by degree, applied with `@`:
   `seq.M[k]` (mass, `.solve`, `.precondition`), `seq.G[k]` (strong derivative), `seq.D[k] = M_{k+1} G_k`
   (weak), `seq.S[k]` (stiffness, `.solve` for co-closed right-hand sides), `seq.L[k]` (Hodge Laplacian,
@@ -53,7 +53,7 @@ refused.
 ## Data model
 
 - `DeRhamSequence` (`mrx/derham_sequence.py`): static topology, a pytree (`mrx/pytree.py`).
-- `SequenceGeometry` (`mrx/geometry.py`, eqx.Module): map, `metric`, `metric_inv`, `jacobian` at the
+- `SequenceGeometry` (`mrx/geometry.py`, eqx.Module): map, `metric_jkl`, `metric_inv_jkl`, `jacobian_j` at the
   quadrature points. DPhi is not stored.
 - `SequenceOperators` (`mrx/operators.py`): mass atoms, Laplacian atoms, harmonic forms, keyed `(k, dirichlet)`.
 - Harmonic forms: `compute_nullspaces`, `harmonic_rayleigh` in `mrx/nullspace.py`.
@@ -68,12 +68,11 @@ full-period sequences where both views are the sequence. A state without the sym
 
 Which solve uses which method and preconditioner: the table in `concepts/preconditioning.md` 1.
 
-- Atoms: `mrx/metric_lumping.py` (`MetricLumpingMass`, `MetricLumpingLaplacian`, `PRODUCTION_BC_SCALE`,
+- Atoms: `mrx/metric_lumping.py` (`MetricLumpingMass`, `MetricLumpingLaplacian`, `BC_SCALE`,
   `STIFFNESS_PROFILE_EXPONENT`). Applied as one batch over the components (`_Batched`, `_apply_batched`).
   `ReducedAtom(atom, X)` for the parity views. The axis block is probed in batches of `PROBE_BATCH` (default 8,
   `MRX_PROBE_BATCH`).
-- `mrx/slab_mass.py`: `SlabMass`, the preconditioner of `M_1`, `M_2` (`mass_atom="slab"`, `"lumping"` keeps the atom).
-- `mrx/multigrid.py`: `StiffnessMultigrid`, opt-in by `laplacian_atom="multigrid"`.
+- `mrx/slab_mass.py`: `SlabMass`, the preconditioner of `M_1`, `M_2`.
 - Every solve: warm start `guess`, `return_info=True` gives the signed count, the outer loop is
   `mrx.solvers.refine`, up to `MAX_PASSES = 6` passes.
 
@@ -90,13 +89,14 @@ conversions `lift`, `to_working`, `low`. A solve returns its accumulated solutio
 - `loop.py`: `TimeStepper` (eqx.Module), `relaxation_step`, `State` (`B_n`, `warm`, `best`),
   `initial_state`, `relax(...)` = THE loop (compiled chunks via `lax.scan`, sampler per chunk),
   `write_checkpoint` / `read_checkpoint` / `read_field` / `checkpoint_attrs`. Constants `CFL`, `SMOOTHING_C`.
-- `newton.py`: `second_variation`, `newton_direction`, `spline_preconditioner`, the defaults `NEWTON_PENALTY`,
+- `newton.py`: `second_variation`, `target_direction`, `spline_preconditioner`, the defaults `NEWTON_PENALTY`,
   `NEWTON_TOL`, `NEWTON_MAXITER`, `NEWTON_MASS_SOLVE_TOL`.
 - `seeding.py`: `energy_seed`, `parallel_seed`, `resonances`. No resonance in the iota range: warns and returns the
   field unseeded.
 - `initial_conditions.py`: `initial_field`, `potential_two_form`. The field is in the file's units, tesla, not
   normalised (since #58): E, F, helicity in T^2 m^3, T^2 m^1/2, T^2 m^4 per field period.
-- `config.py`: tyro dataclasses `RelaxConfig(geometry, seed, descent, newton, budget, drive, output)`.
+- `config.py`: tyro dataclasses `RelaxConfig(geometry, iota, seed, descent, newton, budget, drive, pressure, current, mesh,
+  output)`.
 
 ## Equilibrium input (`concepts/equilibrium_input.md`, `mrx/equilibria/`)
 

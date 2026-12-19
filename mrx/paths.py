@@ -3,7 +3,7 @@
 The environment variable ``MRX_DATA`` names one directory outside the repository, shared by the MRX
 projects:
 
-- ``$MRX_DATA/data``: input files that are not tracked in git (large wout files, mgrids, GVEC states),
+- ``$MRX_DATA/data``: input files that are not tracked in git (large wout files, GVEC states),
 - ``$MRX_DATA/runs/mrx/<experiment>``: the run directories and job logs of this repository,
 - ``$MRX_DATA/cache``: compilation caches of the test suite.
 

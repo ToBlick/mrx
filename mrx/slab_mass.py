@@ -29,8 +29,8 @@ columns: a fixed number per degree of freedom (``n^3``, about 270 on li383 (48,6
 number of the full factor. The build never holds the dense factor either. The probe keeps the mass on its own theta
 band, and the factor is computed one radial block at a time and cut to the band before the next block, so the memory
 of the build also grows like the number of degrees of freedom.
-It preconditions the mass solves of ``k = 1, 2`` by default (``mass_atom="slab"`` in
-:meth:`mrx.derham_sequence.DeRhamSequence.build_preconditioners`). The atom stays the norm of the solves, every
+It preconditions the mass solves of ``k = 1, 2``
+(:meth:`mrx.derham_sequence.DeRhamSequence.build_preconditioners`). The atom stays the norm of the solves, every
 ``M^{-1}`` inside an iteration and ``seq.M[k].precondition``, whose users need a symmetric apply. The scalar
 masses keep the atom, which is already close to exact there.
 """
@@ -44,20 +44,19 @@ import jax
 import jax.numpy as jnp
 
 from mrx.extraction_operators import ring_layout
-from mrx.precision import PRECOND_DTYPE, eps
+from mrx.precision import LOW_DTYPE, eps
 from mrx.metric_lumping import PROBE_BATCH, _kron_mass_model_1d
 from mrx.pytree import register_arrays
 
-#: Storage precision of the slab factors, :data:`mrx.precision.PRECOND_DTYPE`. The vectors and the solves
-#: stay in float64, the sweeps run in this precision. With float32 the condition number is unchanged (li383
-#: (48,64,24): 3.48 both), the apply reads half the data and the M_1 solve is 4-16 % faster than with float64.
-FACTOR_DTYPE = PRECOND_DTYPE
+# The slab factors are stored and swept in LOW_DTYPE, float32, like every preconditioner. The vectors and the solves
+# keep the working precision. Against float64 factors the condition number is unchanged (li383 (48,64,24): 3.48
+# both), the apply reads half the data and the M_1 solve is 4-16 % faster.
 
 #: Half-width of the theta band the factor is cut to: entries of a factor block whose two degrees of freedom are more
 #: than this many theta indices apart (periodic) are dropped, and the blocks are stored row by row with their kept
 #: columns. Rows and columns of the axis keep all their entries. The factor of the mass decays fast in theta: at 4 the
 #: condition number is that of the full factor (li383 L: 3.43 against 3.39). The sweep tables of the banded factor hold
-#: about 270 numbers per degree of freedom, the dense factor about 7 n_theta. ``None`` keeps the dense factor.
+#: about 270 numbers per degree of freedom, the dense factor about 7 n_theta.
 THETA_HALF_WIDTH = 4
 
 #: Component groups of the slab model, glued by one 1-D toroidal mass each: the radial and the
@@ -265,41 +264,6 @@ def _factor_step(D, previous, below):
     return Linv, below @ jnp.swapaxes(Linv, -1, -2)
 
 
-def _rows(Linv, B):
-    """The forward rows ``W[:, s] = [L_ss^-1 | -L_ss^-1 L_{s,s-1}]`` of radial block ``s`` from ``Linv = L_ss^-1`` and
-    ``B = L_{s,s-1}`` of :func:`_factor_step`, as ``(n_slabs, b, 2 b)``. Block ``s`` of ``L^-1 x`` is
-    ``W[:, s] (x_s, y_{s-1})``, one product per step."""
-    return jnp.concatenate([Linv, -(Linv @ B)], -1)
-
-
-def _forward(W, x):
-    """``L^-1 x`` with the rows ``W`` of :func:`_rows` stored block-major, ``(n_blocks, n_slabs, b, 2 b)``, and ``x`` of
-    shape ``(n_blocks, n_slabs, b)``."""
-    def step(y, args):
-        Ws, xs = args
-        y = jnp.einsum("jab,jb->ja", Ws, jnp.concatenate([xs, y], 1))
-        return y, y
-    return jax.lax.scan(step, jnp.zeros_like(x[0]), (W, x), unroll=True)[1]
-
-
-def _backward(W, y):
-    """``L^-T y``, as :func:`_forward`. With ``q_s = y_s - C_{s+1}^T q_{s+1}`` (``C_s = L_ss^-1 L_{s,s-1}``) the result
-    is ``z_s = L_ss^-T q_s``, and ``W[s]^T q_s = (z_s, q_{s-1} - y_{s-1})`` gives both in one product."""
-    b = y.shape[2]
-    before = jnp.concatenate([jnp.zeros_like(y[:1]), y[:-1]])
-
-    def step(q, args):
-        Ws, ys = args
-        out = jnp.einsum("jab,ja->jb", Ws, q)
-        return ys + out[:, b:], out[:, :b]
-    return jax.lax.scan(step, y[-1], (W, before), reverse=True, unroll=True)[1]
-
-
-def _sweep(W, Tinv, x):
-    """``L^-T (T^-1 (x) I) L^-1 x``, as :func:`_forward`."""
-    return _backward(W, jnp.einsum("jk,skb->sjb", Tinv, _forward(W, x)))
-
-
 def _band_mask(rows_idx, cols_idx, info, w, lower):
     """Per block row ``s`` the entries of a factor block of one group kept by the theta band of half-width ``w``,
     ``(n_blocks, b, b)``, for the degrees of freedom ``rows_idx[s]`` against ``cols_idx[s]``."""
@@ -372,7 +336,8 @@ def _banded(Linv, B, B_next, mL, mB, mB_next, dtype, first=False):
 
 
 def _band_forward(tables, x):
-    """:func:`_forward` with the tables of :func:`_banded`, one block per step (unrolled)."""
+    """``L^-1 x`` with the forward rows of :func:`_banded`, one radial block per step (unrolled). ``x`` has the shape
+    ``(n_blocks, n_slabs, b)``, block-major."""
     y, out = jnp.zeros_like(x[0]), []
     for (c, V), xs in zip(tables[0], x):
         y = _gather(c, V, jnp.concatenate([xs, y], 1))
@@ -381,7 +346,7 @@ def _band_forward(tables, x):
 
 
 def _band_backward(tables, y):
-    """:func:`_backward` with the tables of :func:`_banded`."""
+    """``L^-T y`` with the backward rows of :func:`_banded`, from the last radial block to the first."""
     z, out = jnp.zeros_like(y[0]), []
     for (c, V), ys in zip(tables[1][::-1], y[:0:-1]):
         z = _gather(c, V, jnp.concatenate([ys, z], 1))
@@ -392,7 +357,7 @@ def _band_backward(tables, y):
 
 
 def _band_sweep(tables, Tinv, x):
-    """:func:`_sweep` with the tables of :func:`_banded`."""
+    """``L^-T (T^-1 (x) I) L^-1 x`` with the tables of :func:`_banded`."""
     return _band_backward(tables, jnp.einsum("jk,skb->sjb", Tinv, _band_forward(tables, x)))
 
 
@@ -401,23 +366,22 @@ class SlabMass:
     """Approximate inverse of the mass matrix ``M_k``, ``k = 1, 2``, on the space of ``seq``, by the
     zeta-slab model (see the module docstring).
 
-    Built by ``DeRhamSequence.build_preconditioners()`` (``mass_atom="slab"``, the default) for the installed
-    geometry.
+    Built by ``DeRhamSequence.build_preconditioners()`` for the installed geometry.
     Apply it with :meth:`apply`. Needs at least ``p`` rings per radial block (it uses exactly ``p``).
     """
 
-    def __init__(self, seq, operators, k):
+    def __init__(self, seq, k):
         if k not in (1, 2):
             raise ValueError(f"the slab mass model is for k = 1, 2, not {k}")
         self.parity_projector = seq.free_projector(k)
         E = seq.extraction[(k, seq.dirichlet)]
         n = E.forward_shape[0]
         self._n = n
-        shapes = [tuple(int(v) for v in s) for s in getattr(seq, f"basis_{k}").shape]
-        apply_mass = _ProbedMass(seq.M[k], seq.free_projector(k) if seq.half_period else None)
+        form = seq.forms[k]
+        shapes = [tuple(int(v) for v in s) for s in form.shape]
+        apply_mass = _ProbedMass(seq.M[k], seq.free_projector(k))
         mass_1d = _kron_mass_model_1d(seq, k)
-        layouts, info = _layout(E, shapes, seq.p, ring_layout(getattr(seq, f"basis_{k}"), seq.dirichlet,
-                                                               seq.theta_counts, seq.axis_order))
+        layouts, info = _layout(E, shapes, seq.p, ring_layout(form, seq.dirichlet, seq.theta_counts, seq.axis_order))
         # the mass couples degrees of freedom less than p + 1 theta cells apart
         blocks = [_probe(apply_mass, idx, sizes, n, info, seq.p + 1) for idx, sizes in layouts]
         nz, ns, b = layouts[0][0].shape
@@ -429,16 +393,15 @@ class SlabMass:
             mz = np.asarray(mass_1d[group[0]][2])
             d = np.sqrt(np.diag(mz))
             tinv[g * nz:(g + 1) * nz, g * nz:(g + 1) * nz] = np.linalg.inv(mz / np.outer(d, d))
-        self._tinv = jnp.asarray(tinv, FACTOR_DTYPE)
+        self._tinv = jnp.asarray(tinv, LOW_DTYPE)
         idx_all = [np.pad(idx, ((0, 0), (0, ns - idx.shape[1]), (0, b - idx.shape[2])), constant_values=n)
                    for idx, _ in layouts]
         # block-major storage, so that each sweep step reads one contiguous block
         self._idx = jnp.asarray(np.swapaxes(np.concatenate(idx_all), 0, 1))
-        if THETA_HALF_WIDTH is not None:
-            rows = np.stack([idx[0] for idx in idx_all])
-            prev = np.concatenate([np.full_like(rows[:, :1], n), rows[:, :-1]], 1)
-            mL = np.stack([_band_mask(r, r, info, THETA_HALF_WIDTH, True) for r in rows])
-            mB = np.stack([_band_mask(r, q, info, THETA_HALF_WIDTH, False) for r, q in zip(rows, prev)])
+        rows = np.stack([idx[0] for idx in idx_all])
+        prev = np.concatenate([np.full_like(rows[:, :1], n), rows[:, :-1]], 1)
+        mL = np.stack([_band_mask(r, r, info, THETA_HALF_WIDTH, True) for r in rows])
+        mB = np.stack([_band_mask(r, q, info, THETA_HALF_WIDTH, False) for r, q in zip(rows, prev)])
         # the factor block by block, each block cut to the band before the next, so that the build holds the dense
         # factor of one radial block at a time
         previous = [jnp.zeros((nz, idx.shape[2], idx.shape[2])) for idx, _ in layouts]
@@ -458,24 +421,15 @@ class SlabMass:
                 B_next.append(jnp.zeros((nz, b, b)).at[:, :bg, :bg].set(following))
                 previous[g] = following
             Linv, B, B_next = (jnp.concatenate(a) for a in (Linv, B, B_next))
-            if THETA_HALF_WIDTH is None:
-                steps.append(_rows(Linv, B).astype(FACTOR_DTYPE))
-            else:
-                steps.append(_banded(Linv, B, B_next, mL[:, s], mB[:, s], mB[:, s + 1] if s + 1 < ns else None,
-                                     FACTOR_DTYPE, first=s == 0))
-        if THETA_HALF_WIDTH is None:
-            self._w, self._band = jnp.stack(steps), None
-        else:
-            forward, backward = zip(*steps)
-            self._w, self._band = None, (forward, backward[1:], backward[:1])
+            steps.append(_banded(Linv, B, B_next, mL[:, s], mB[:, s], mB[:, s + 1] if s + 1 < ns else None,
+                                 LOW_DTYPE, first=s == 0))
+        forward, backward = zip(*steps)
+        self._band = (forward, backward[1:], backward[:1])
 
     def _apply_full(self, x):
         n = x.shape[0]
         xs = jnp.concatenate([x, jnp.zeros(1)])[self._idx].astype(self._tinv.dtype)
-        if self._band is None:
-            y = _sweep(self._w, self._tinv, xs)
-        else:
-            y = _band_sweep(self._band, self._tinv, xs)
+        y = _band_sweep(self._band, self._tinv, xs)
         return jnp.zeros(n + 1).at[self._idx].add(y.astype(x.dtype))[:n]
 
     def apply(self, x):
@@ -491,10 +445,3 @@ class SlabMass:
     def apply_reduced(self, X, x):
         """``X^T P X x`` for the payload ``X`` of :meth:`reduced`."""
         return X.T @ self._apply_full(X @ jnp.asarray(x))
-
-    def stored(self):
-        """The number of stored floating-point numbers (the column tables of the band not counted)."""
-        if self._band is None:
-            return int(self._w.size + self._tinv.size)
-        values = [a for a in jax.tree_util.tree_leaves(self._band) if jnp.issubdtype(a.dtype, jnp.floating)]
-        return int(sum(a.size for a in values) + self._tinv.size)

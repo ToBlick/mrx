@@ -34,7 +34,7 @@ and the slips the only part of a step that changes the transform at fixed toroid
 The step is taken before every chunk of Newton steps. The chunk then runs with the slips of that target
 (:func:`build_slips`), as with any other.
 
-- :func:`build_slips`, :func:`slip_changes` and :func:`current_moments` are the move as Newton
+- :func:`build_slips` and :func:`slip_changes` are the move as Newton
   unknowns, :func:`current_on_label` the moments of a field, :func:`current_target` those of a target and
   :func:`current_error` the current's error against them.
 - :func:`iota_residual` is the weak residual of a target transform on the profile space, :func:`slip_transform`
@@ -44,8 +44,8 @@ The step is taken before every chunk of Newton steps. The chunk then runs with t
   and toroidal fluxes (:func:`transform_moments`),
   :func:`project_iota_target` a target transform projected onto the same splines, and
   :func:`enclosed_current` the current inside the label's level sets.
-- :func:`current_start` adds the current of a target to a vacuum field along the field, a start with the target's
-  current and the vacuum's surfaces.
+- :func:`current_start` adds the current of a target to the start field along the field, a start with the target's
+  current and the start field's surfaces to first order.
 - :func:`load_iota_target` reads a transform from a wout or a VMEC input namelist with ``NCURR = 0``,
   :func:`load_current_target` a current from a namelist with ``NCURR = 1``.
 
@@ -62,11 +62,12 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mrx.flux_label import ANISOTROPY, enclosed_flux, flux_label
+from mrx.flux_label import ANISOTROPY, derivative_gram_inverse, enclosed_flux
 from mrx.operators import _mass, _mass_model
 from mrx.precision import DTYPE, to_working
+from mrx.relaxation.initial_conditions import toroidal_flux
 from mrx.relaxation.physics import current as weak_current
-from mrx.relaxation.shells import LABEL_TOL, PROFILE_DEGREE, profile_basis, profile_cells
+from mrx.relaxation.shells import LABEL_TOL, PROFILE_DEGREE, label, profile_basis, profile_cells
 from mrx.solvers import solve_singular_cg
 from mrx.spline_bases import DerivativeSpline, basis_table
 from mrx.timings import timed
@@ -105,16 +106,16 @@ def _axis_angle_gradient(seq, B):
 
 
 def _spline_space(n_mu, points):
-    """``(d, x, w, M)``: the ``n_mu`` derivative splines ``M_j`` of the profile space (:func:`_derivatives`), a
-    Gauss-Legendre rule of ``points`` points on every cell of their knots (nodes ``x``, weights ``w``) and the table
-    ``M`` ``(n_mu, len(x))`` of the ``M_j`` there."""
+    """``(x, w, M)``: a Gauss-Legendre rule of ``points`` points on every cell of the knots of the ``n_mu`` derivative
+    splines ``M_j`` of the profile space (:func:`_derivatives`), nodes ``x`` and weights ``w``, and the table ``M``
+    ``(n_mu, len(x))`` of the ``M_j`` there."""
     d = _derivatives(n_mu)
     knots = np.unique(np.asarray(d.T, dtype=np.float64))
     g, wg = np.polynomial.legendre.leggauss(points)
     h = np.diff(knots)
     x = (knots[:-1, None] + 0.5 * h[:, None] * (g[None, :] + 1.0)).ravel()
     w = (0.5 * h[:, None] * wg[None, :]).ravel()
-    return d, x, w, np.asarray(basis_table(d, jnp.asarray(x)), dtype=np.float64)
+    return x, w, np.asarray(basis_table(d, jnp.asarray(x)), dtype=np.float64)
 
 
 def _spline(d, c):
@@ -127,16 +128,15 @@ def _spline(d, c):
 
 def _l2_projection(n_mu, moments):
     """The L2 projection in ``s`` onto the span of the ``n_mu`` splines ``M_j`` of the function with the moments
-    ``int M_j f ds`` (:func:`_spline`). The Gram matrix ``int M_i M_j ds`` is exact by Gauss-Legendre with
-    ``p + 1`` points per cell."""
-    d, _, w, M = _spline_space(n_mu, PROFILE_DEGREE)
-    return _spline(d, np.linalg.solve((M * w) @ M.T, np.asarray(moments, dtype=np.float64)))
+    ``int M_j f ds`` (:func:`_spline`), by the inverse of their Gram matrix
+    (:func:`mrx.flux_label.derivative_gram_inverse`, the profile space has ``n_mu - 2`` cells)."""
+    return _spline(_derivatives(n_mu), derivative_gram_inverse(n_mu - 2) @ np.asarray(moments, dtype=np.float64))
 
 
-def iota_fit(seq, B, s_q, n_mu=None):
+def iota_fit(seq, B, s_q):
     """The transform per full turn of ``B`` as a spline in the label ``s`` (``s_q`` at the quadrature points), with the
     sign of the field's transform: the L2 projection in ``s`` onto the ``n_mu`` derivative splines ``M_j`` of the
-    profile space (of :func:`~mrx.relaxation.shells.profile_cells` of ``seq`` unless given), the space the iota loop
+    profile space (of :func:`~mrx.relaxation.shells.profile_cells` of ``seq``), the space the iota loop
     controls, of the samples ``iota_j = m_j / w_j``. ``m_j`` and ``w_j`` are the poloidal and the toroidal flux of
     ``B`` weighted by ``M_j(s)`` (:func:`transform_moments`), so ``iota_j`` is ``d Psi_pol / d Psi_tor`` over the
     support of ``M_j``. That needs no exact flux label: ``m_j`` alone is a mean of the transform only where ``s`` is
@@ -145,7 +145,7 @@ def iota_fit(seq, B, s_q, n_mu=None):
     moments of the field against functions of the label: no sorting of points, no differentiation of sampled fluxes,
     and one coefficient per spline, no free degree. A ``scipy.interpolate.BSpline`` of degree
     :data:`~mrx.relaxation.shells.PROFILE_DEGREE` ``- 1``, whose ``derivative()`` is ``d iota / ds``."""
-    n_mu = profile_cells(seq) + PROFILE_DEGREE - 1 if n_mu is None else n_mu
+    n_mu = profile_cells(seq) + PROFILE_DEGREE - 1
     m, w = (np.asarray(v, dtype=np.float64) for v in transform_moments(seq, B, s_q, n_mu)(B))
     return _l2_projection(n_mu, m / w)
 
@@ -158,7 +158,7 @@ def project_iota_target(target, n_mu):
     discrete L2 norm of the points, with no interpolant between them. The loop's residual then has the target in the
     space of the measured transform, so it can vanish wherever the slips reach it."""
     if callable(target):
-        _, x, w, M = _spline_space(n_mu, TARGET_POINTS)
+        x, w, M = _spline_space(n_mu, TARGET_POINTS)
         return _l2_projection(n_mu, M @ (w * np.asarray(target(x), dtype=np.float64)))
     s, iota = (np.asarray(v, dtype=np.float64) for v in target)
     d = _derivatives(n_mu)
@@ -194,9 +194,10 @@ def load_iota_target(path):
 
 
 def current_start(seq, B, s_q, mu_star):
-    """``(B_J, info)``: the field ``B_J`` of the current ``J = sigma(s) B`` along the field ``B`` (a vacuum field) on the
-    label ``s_q`` (at the quadrature points), with ``sigma = (mu0 I*)'(s) / Phi`` so that the toroidal current inside
-    every surface is ``I*(s)``, ``Phi`` the toroidal flux per unit ``zeta``. ``mu0 I*`` is the target with the moments
+    """``(B_J, info)``: the field ``B_J`` of the current ``J = sigma(s) B`` along the start field ``B`` (the geometry
+    file's field, the vacuum field of a namelist) on the label ``s_q`` (at the quadrature points), with
+    ``sigma = (mu0 I*)'(s) / Phi`` so that the toroidal current inside every surface is ``I*(s)``, ``Phi`` the
+    toroidal flux per unit ``zeta``. ``mu0 I*`` is the target with the moments
     ``mu_star`` (:func:`current_target`) projected onto the profile space (:func:`_l2_projection`), its derivative
     taken in ``s``.
 
@@ -204,12 +205,12 @@ def current_start(seq, B, s_q, mu_star):
     Hodge split. ``curl a`` sees only the co-exact part of the load, so the current of ``B_J``
     (:func:`mrx.relaxation.physics.current`) is the divergence-free part of ``J`` in the 1-forms: the gradient part,
     from ``B . grad sigma``, of a label that is not exactly a flux function, drops out. ``a`` has no tangential trace,
-    so ``B_J`` has no flux through the wall, no harmonic part and no toroidal flux through a section. ``J x B`` is
-    ``sigma B x B_J``, second order in the current: ``B + B_J`` is force free to first order and has the vacuum's
-    topology to first order. ``info`` is the signed count of the solve."""
+    so ``B_J`` has no flux through the wall, no harmonic part and no toroidal flux through a section. ``J`` adds the
+    force ``sigma B x B_J``, second order in the current: on a vacuum field ``B + B_J`` is force free to first order.
+    It has the topology of ``B`` to first order. ``info`` is the signed count of the solve."""
     odd = seq.odd
     Bq = odd.evaluate_at_quadrature(B, 2)
-    phi = jnp.sum(seq.quad.w * Bq[:, 2]) / jnp.sum(seq.quad.w_z)
+    phi = toroidal_flux(seq, B)
     slope = _l2_projection(int(mu_star.size), np.asarray(mu_star, dtype=np.float64)).derivative()
     sigma = jnp.asarray(slope(np.asarray(s_q, dtype=np.float64)), dtype=Bq.dtype) / phi
     a, info = odd.L[1].solve(odd.vector_load_values(sigma[:, None] * Bq, 2, 1), return_info=True)
@@ -225,7 +226,7 @@ class Slips(eqx.Module):
     g: jnp.ndarray
     D_inv: jnp.ndarray
 
-    def maps(self, seq):
+    def maps(self):
         """``(move, move_t)``: the map ``d -> T d`` to the field change of the twist ``F = sum_j d_j F_j`` and its
         transpose. MINRES calls the step's operator in float32, the products are taken in the dtype of ``T``."""
         return (lambda d: d.astype(self.T.dtype) @ self.T), (lambda y: self.T @ y.astype(self.T.dtype))
@@ -270,7 +271,7 @@ def slip_changes(seq, s_q, n):
         load = odd.vector_load_values(jnp.concatenate([zeros, f[:, None]], axis=1), 1, 1)
         a, _ = solve_singular_cg(lambda x: _mass(odd, x * m, 1) * m, load * m, jnp.zeros((0, load.size)),
                                  precond_matvec=lambda r: model.apply(r * m) * m, tol=odd.tol, maxiter=odd.maxiter)
-        return to_working(odd.G[1] @ to_working(a))
+        return odd.G[1] @ to_working(a)
     return jax.lax.map(one, S.T)
 
 
@@ -279,13 +280,6 @@ def _steps(K, dtype):
     the ``K`` splines of the profile space, whose derivatives in ``s`` are the unit-integral derivative splines
     ``M_j``. They vanish on the axis and go as ``s`` there."""
     return jnp.asarray(np.tril(np.ones((K, K - 1)), -1), dtype=dtype)
-
-
-def current_moments(seq, B, move_t):
-    """``mu_j = -(B, T_j)_M / Z``, the local means ``int M_j(s) mu0 I(s) ds`` of the net toroidal current of ``B``
-    inside the label's surfaces (T m, along ``+zeta``), with ``move_t`` the transpose of the slips' field change
-    (:meth:`Slips.maps`) and ``Z`` the ``zeta`` extent of the integrals."""
-    return -move_t(seq.odd.M[2] @ B) / jnp.sum(seq.quad.w_z)
 
 
 @eqx.filter_jit
@@ -298,7 +292,7 @@ def _slip_parts(seq, B, T_slip):
 def build_slips(seq, B, T, mu_star):
     """``(slips, mu)``: the :class:`Slips` at the field ``B`` with the label temperature ``T`` and the target moments
     ``mu_star`` (:func:`current_target`, one per slip, on the profile space of ``mu_star.size - 2`` cells), and the
-    moments ``mu`` of ``B`` (:func:`current_moments`). The field changes cost
+    moments ``mu`` of ``B`` (:func:`current_on_label`). The field changes cost
     one mass solve per slip (:func:`slip_changes`). The target's part is ``g = -Z mu_star``."""
     T_slip = slip_changes(seq, _label_of(seq, B, T), int(mu_star.size) + 1)
     mu, D = _slip_parts(seq, B, T_slip)
@@ -307,17 +301,21 @@ def build_slips(seq, B, T, mu_star):
     return Slips(T_slip, g, jnp.asarray(np.linalg.inv(np.asarray(D, dtype=np.float64)))), mu
 
 
-def _flux_densities(seq, B0):
-    """The function ``B -> (dpsi, dphi)``: the poloidal and the toroidal flux densities of the 2-form ``B`` at the
-    quadrature points, ``J B . grad theta_a`` and ``J B . grad zeta`` times the quadrature weights over the ``zeta``
-    extent ``Z``, ``theta_a`` the angle about the magnetic axis of ``B0`` (:func:`_axis_angle_gradient`)."""
+def _flux_densities(seq, B0, s_q, n_mu):
+    """``(M, densities)``: the table ``M`` ``(n_mu, n_q)`` of the ``n_mu`` splines ``M_j`` on the label ``s_q`` of
+    ``B0`` and the function ``B -> (dpsi, dphi, Phi)``, the poloidal and the toroidal flux densities of the 2-form
+    ``B`` at the quadrature points, ``J B . grad theta_a`` and ``J B . grad zeta`` times the quadrature weights over
+    the ``zeta`` extent ``Z``, with their toroidal flux ``Phi`` per unit ``zeta``. ``theta_a`` is the angle about the
+    magnetic axis of ``B0`` (:func:`_axis_angle_gradient`)."""
+    M = jnp.asarray(basis_table(_derivatives(n_mu), jnp.asarray(s_q)))
     d_r, d_t, d_z = (jnp.asarray(c) for c in _axis_angle_gradient(seq, B0))
     w = jnp.asarray(np.asarray(seq.quad.w) / np.sum(np.asarray(seq.quad.w_z)))
 
     def densities(B):
         Bq = seq.odd.evaluate_at_quadrature(B, 2)
-        return w * (Bq[:, 0] * d_r + Bq[:, 1] * d_t + Bq[:, 2] * d_z), w * Bq[:, 2]
-    return densities
+        dphi = w * Bq[:, 2]
+        return w * (Bq[:, 0] * d_r + Bq[:, 1] * d_t + Bq[:, 2] * d_z), dphi, jnp.sum(dphi)
+    return M, densities
 
 
 def transform_moments(seq, B0, s_q, n_mu):
@@ -325,12 +323,10 @@ def transform_moments(seq, B0, s_q, n_mu):
     ``w_j = int M_j(s) B . grad zeta dV / (Z Phi)``, the poloidal flux (times ``nfp``) and the toroidal flux weighted by
     the ``n_mu`` splines ``M_j`` on the label ``s_q`` of ``B0``, in units of the toroidal flux ``Phi`` per unit
     ``zeta`` (:func:`iota_residual`). ``m_j / w_j`` is the transform over the support of ``M_j``."""
-    M = jnp.asarray(basis_table(_derivatives(n_mu), jnp.asarray(s_q)))
-    densities = _flux_densities(seq, B0)
+    M, densities = _flux_densities(seq, B0, s_q, n_mu)
 
     def moments(B):
-        dpsi, dphi = densities(B)
-        phi = jnp.sum(dphi)
+        dpsi, dphi, phi = densities(B)
         return M @ (seq.nfp * dpsi) / phi, M @ dphi / phi
     return moments
 
@@ -354,13 +350,11 @@ def iota_residual(seq, B0, s_q, iota, n_mu):
     division by ``s``. ``B`` enters linearly through the fluxes, ``1 / Phi`` aside, and the label and the axis are
     those of ``B0``, held, so a derivative in ``B`` is the change of the fluxes through the label's level sets. In an
     island band those level sets cross the islands: the residual there is that of the flux through them."""
-    M = jnp.asarray(basis_table(_derivatives(n_mu), jnp.asarray(s_q)))
+    M, densities = _flux_densities(seq, B0, s_q, n_mu)
     i_star = jnp.asarray(np.abs(np.asarray(iota(np.asarray(s_q)), dtype=float)))
-    densities = _flux_densities(seq, B0)
 
     def residual(B):
-        dpsi, dphi = densities(B)
-        phi = jnp.sum(dphi)
+        dpsi, dphi, phi = densities(B)
         sign = jax.lax.stop_gradient(jnp.sign(jnp.sum(dpsi) / phi))
         return M @ (seq.nfp * dpsi - sign * i_star * dphi) / phi, phi
     return residual
@@ -406,9 +400,9 @@ def _slip_columns(ts, B, slips):
     ``-Z e_j`` in the slip rows and zero elsewhere."""
     seq = ts.seq
     shells0 = None if ts.shells is None else eqx.tree_at(lambda x: x.g_p, ts.shells, jnp.zeros_like(ts.shells.g_p))
-    TtMB = slips.maps(seq)[1](seq.odd.M[2] @ B)
+    TtMB = slips.maps()[1](seq.odd.M[2] @ B)
     Z = jnp.sum(seq.quad.w_z)
-    zero = jnp.zeros_like(ts._lorentz(B, None)[1])
+    zero = jnp.zeros(seq.even.n(2), B.dtype)
 
     def column(e):
         return _slip_solve(ts, B, zero, shells0, eqx.tree_at(lambda x: x.g, slips, TtMB - Z * e))
@@ -421,12 +415,11 @@ def _outer_step(ts, B, slips, q):
     from mrx.relaxation.merit import merit
     from mrx.relaxation.newton import target_step
     seq = ts.seq
-    _, load = ts._lorentz(B, None)
     shells0 = None if ts.shells is None else eqx.tree_at(lambda x: x.g_p, ts.shells, jnp.zeros_like(ts.shells.g_p))
-    TtMB = slips.maps(seq)[1](seq.odd.M[2] @ B)
+    TtMB = slips.maps()[1](seq.odd.M[2] @ B)
     sl = eqx.tree_at(lambda x: x.g, slips, TtMB - jnp.sum(seq.quad.w_z) * q.astype(slips.g.dtype))
-    _, rows, info = target_step(seq, B, jnp.zeros_like(load), ts.harmonic_flows, shells0, sl, ts.newton_penalty,
-                                ts.newton_tol, ts.newton_maxiter, ts.newton_mass_solve_tol)
+    _, rows, info = target_step(seq, B, jnp.zeros(seq.even.n(2), B.dtype), ts.harmonic_flows, shells0, sl,
+                                ts.newton_penalty, ts.newton_tol, ts.newton_maxiter, ts.newton_mass_solve_tol)
     m, shares = merit(rows, 0.5 * seq.odd.l2_norm_sq(B, 2))
     return m, shares, info
 
@@ -477,7 +470,7 @@ def iota_newton(seq, B, T, s_q, iota, ts, mu_star, shift=None, C=None):
     slips change ``r``, by ``R d`` (:func:`slip_transform`). Before every chunk the field is still on its way to the
     equilibrium of the old target, hence the Newton direction's slips in the step. The step is the joint Newton step
     on the field and the target, ``R C delta = -(r + R d_N)``, ``d_N`` the slips of the Newton direction at
-    ``mu_star`` (:func:`iota_update`): a square system on the profile space, with no least-squares fit and nothing
+    ``mu_star`` (:func:`iota_update`): a square system on the profile space, solved by least squares, with nothing
     carried from one chunk to the next but the target. The Gauss-Newton matrix leaves out the second variation's terms in the current, so near a
     current-carrying equilibrium the step is a quasi-Newton step.
 
@@ -499,7 +492,7 @@ def iota_newton(seq, B, T, s_q, iota, ts, mu_star, shift=None, C=None):
     if shift is not None:
         # a continuation's target: the transform whose weak residual is ``shift``
         r = r - np.asarray(shift, dtype=np.float64)
-    R = slip_transform(residual, B, slips.maps(seq)[0], L)
+    R = slip_transform(residual, B, slips.maps()[0], L)
     tm, held = {}, C is not None
     infos = []
     if not held:
@@ -519,10 +512,11 @@ def iota_newton(seq, B, T, s_q, iota, ts, mu_star, shift=None, C=None):
 
 
 @eqx.filter_jit
-def current_on_label(seq, B, T, cells=None):
-    """The moments ``mu`` (:func:`current_moments`) of the field ``B`` on the label of the temperature ``T``, on the
-    profile space of ``cells`` cells (:func:`~mrx.relaxation.shells.profile_cells` of ``seq`` unless given)."""
-    cells = profile_cells(seq) if cells is None else cells
+def current_on_label(seq, B, T, cells):
+    """The moments ``mu_j = -(B, T_j)_M / Z`` of the field ``B`` on the label of the temperature ``T``, the local means
+    ``int M_j(s) mu0 I(s) ds`` of the net toroidal current inside the label's surfaces (T m, along ``+zeta``), on the
+    profile space of ``cells`` cells. ``T_j`` are the field changes of the slips (:func:`slip_changes`) and ``Z`` the
+    ``zeta`` extent of the integrals."""
     return _slip_parts(seq, B, slip_changes(seq, _label_of(seq, B, T), cells + PROFILE_DEGREE))[0]
 
 
@@ -571,23 +565,21 @@ def spline_centres(n_mu):
     return np.sqrt(np.array([knots[j:j + d.p + 2].mean() for j in range(d.n)]))
 
 
-def load_current_target(seq, spec, B_file, scale=1.0, T=None, anisotropy=ANISOTROPY, label_tol=LABEL_TOL,
-                        cells=None):
-    """The moments ``mu*`` (:func:`current_target`) on the profile space of ``cells`` cells
-    (:func:`~mrx.relaxation.shells.profile_cells` of ``seq`` unless given) of the current target
+def load_current_target(seq, spec, B_file, scale=1.0, T=None, anisotropy=ANISOTROPY, label_tol=LABEL_TOL, *,
+                        cells):
+    """The moments ``mu*`` (:func:`current_target`) on the profile space of ``cells`` cells of the current target
     ``spec``, times ``scale``: ``"file"``, the
     current of the geometry file's field ``B_file`` on its flux label (temperature ``T``, solved if not given with
     ``anisotropy`` to ``label_tol``), or a VMEC input namelist with ``NCURR = 1`` (its ``mu0 I(s)`` along ``phi``,
     :meth:`mrx.equilibria.indata.Indata.current`). The namelist's current is turned along the field with the sign of
     ``PHIEDGE``, then along ``+zeta`` with the sign of the toroidal flux of ``B_file``."""
-    B_jk = seq.odd.evaluate_at_quadrature(B_file, 2)
     if spec == "file":
         if T is None:
-            T = flux_label(seq, B_jk, anisotropy=anisotropy, tol=label_tol)[0]
+            T = label(seq, B_file, anisotropy, tol=label_tol)[1]
         return scale * current_on_label(seq, B_file, T, cells)
     from mrx.equilibria.indata import read_indata
     nl = read_indata(spec)
     if nl.ncurr == 0:
         raise ValueError(f"{spec}: NCURR = 0 prescribes iota, a target of the twist (--iota.target), not a current")
-    sign = float(np.sign(nl.phiedge) * np.sign(jnp.sum(seq.quad.w * B_jk[:, 2])))
-    return current_target(lambda s: scale * sign * nl.current(s), profile_cells(seq) if cells is None else cells)
+    sign = float(np.sign(nl.phiedge) * np.sign(toroidal_flux(seq, B_file)))
+    return current_target(lambda s: scale * sign * nl.current(s), cells)

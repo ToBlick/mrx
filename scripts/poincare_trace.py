@@ -39,6 +39,8 @@ from typing import Literal, Optional
 import numpy as np
 import tyro
 
+from mrx.diagnostics.poincare import MIN_STEPS_PER_PERIOD, planes_for, steps_for, trace_archive
+
 
 @dataclass(frozen=True)
 class Trace:
@@ -57,7 +59,7 @@ class Trace:
     """The sections: the planes ``phi = const`` of the physical toroidal angle in cylindrical ``(R, Z)``, or the map's ``zeta = const`` (free, the coordinates of the map's sections), which differ from the planes ``phi = const`` on a map with sections normal to its axis (the default mesh) or a G-frame state, where the planes cost a map evaluation per step."""
     seed: int = 0
     """The random seed for the poloidal start angles."""
-    min_steps: int = 300
+    min_steps: int = MIN_STEPS_PER_PERIOD
     """The fewest integration steps per field period. The planes can raise it, and the archive's drift says whether the steps resolve the field."""
     padding_lines: int = 0
     """Further lines seeded uniformly over ``--padding-r-min < r < 0.97`` (the edge) and traced both ways for ``--padding-periods`` periods, archived under ``<f>_pad_...``: dense coverage of a region whose lines leave within a few periods."""
@@ -92,7 +94,6 @@ def field_names(paths):
 
 def main(cli):
     from mrx.geometry import build_sequence
-    from mrx.diagnostics.poincare import planes_for, steps_for, trace_archive
     from mrx.relaxation.loop import checkpoint_attrs, read_field
     from mrx.relaxation.mesh_motion import checkpoint_map, install_checkpoint_map
 

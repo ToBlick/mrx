@@ -2,9 +2,10 @@
 
 The script builds the de Rham sequence of ``--geometry.path`` and the initial field on it, or reads the field of
 an earlier run with ``--output.restart``. It can open island chains at the transform the field has (``--seed``, see
-:func:`mrx.relaxation.seeding.energy_seed`). The descent runs in compiled chunks of steps until the force residual
-stops falling or the step budget is spent. The fixed point satisfies ``J x B = grad p``, where ``p`` is the
-pressure that keeps the flow divergence-free, so the result is a finite-beta equilibrium.
+:func:`mrx.relaxation.seeding.energy_seed`). The descent runs in compiled chunks of steps until the merit of the
+field (:mod:`mrx.relaxation.merit`) is below ``--tol`` at a chunk boundary or the step budget is spent. The fixed
+point satisfies ``J x B = grad p``, where ``p`` is the pressure that keeps the flow divergence-free, so the result is
+a finite-beta equilibrium.
 
 With ``--drive.resistivity C`` every step is followed by a resistive step of size ``C h_r^2`` (``h_r`` the radial
 cell size) that pulls the current towards that of the ``--drive.reference`` field. The reference is first smoothed
@@ -99,10 +100,12 @@ Output (in ``--output.out``):
                                  seconds of the compiled steps), ``total`` and ``compile`` since the start.
     checkpoints/state_<step>.h5  The descent state at the start and after every chunk
                                  (:func:`mrx.relaxation.loop.write_checkpoint`). ``best.h5`` holds the field with
-                                 the lowest residual, since the last move of the mesh. With ``--mesh.align`` every
-                                 checkpoint also holds its map (:func:`mrx.relaxation.mesh_motion.write_map`), which a
-                                 restart and ``scripts/poincare_trace.py`` install, and ``moved_<step>.h5`` holds the
-                                 field right after a move of the axis, on the moved map.
+                                 the lowest residual, since the last move of the mesh. Every checkpoint also holds
+                                 its map (:func:`mrx.relaxation.mesh_motion.write_map`), which a restart and
+                                 ``scripts/poincare_trace.py`` install, unless the run is on the file's own sections
+                                 (``--geometry.zeta phi`` without ``--mesh.align``). With ``--mesh.align``
+                                 ``moved_<step>.h5`` holds the field right after a move of the axis, on the moved
+                                 map.
     checkpoints/vacuum.h5        With ``--current.start``: the geometry file's field, without the current.
 """
 from __future__ import annotations
@@ -134,13 +137,13 @@ def main(cfg, fit=None):
     from mrx.relaxation import mesh_motion
     from mrx.relaxation.mesh_motion import install_checkpoint_map, write_map
     from mrx.relaxation.physics import compute_force, pressure_values, resistive_step
-    from mrx.relaxation.shells import (ERROR_BINS, build_shells, label, load_target, pressure_error, profile_cells,
+    from mrx.relaxation.shells import (build_shells, label, load_target, pressure_error, profile_cells,
                                       target_beta)
     from mrx.relaxation.seeding import energy_seed
     from mrx.relaxation.twist import (AT_TARGET, build_slips, current_error, current_on_label, current_start,
                                       iota_newton, iota_residual, load_current_target, load_iota_target,
                                       project_iota_target, spline_centres)
-    from mrx.flux_label import ANISOTROPY, label_check, radius_flux
+    from mrx.flux_label import label_check, radius_flux
     from mrx.timings import compile_seconds, since, timed
 
     g, d, n, b, dr = cfg.geometry, cfg.descent, cfg.newton, cfg.budget, cfg.drive
@@ -266,7 +269,7 @@ def main(cfg, fit=None):
     if cfg.iota or cfg.seed:
         t1 = time.perf_counter()
         with timed(timings["setup"], "label"):
-            _, T_label, info = label(seq, state.B_n, ANISOTROPY)
+            _, T_label, info = label(seq, state.B_n, pr.anisotropy, tol=pr.label_tol)
         print(f"[label] flux label of the start field: CG {int(info)}, {time.perf_counter() - t1:.1f}s", flush=True)
     if cfg.seed and not cfg.iota:
         B_seeded, rows = energy_seed(seq, state.B_n, iotas=cfg.seed.iotas, amplitudes=cfg.seed.amplitudes,
@@ -300,7 +303,8 @@ def main(cfg, fit=None):
             # The heat step removes the current sheets of B* on rational surfaces. If kept, they would make the start a fixed point.
             B_star = resistive_step(B_star, seq, dr.reference_smoothing * h_r_sq)[0]
         if dr.chain is not None:
-            B_star, results["drive"] = energy_seed(seq, B_star, iotas=(dr.chain,), amplitudes=(dr.eps,))
+            T_star = label(seq, B_star, pr.anisotropy, tol=pr.label_tol)[1]
+            B_star, results["drive"] = energy_seed(seq, B_star, iotas=(dr.chain,), amplitudes=(dr.eps,), T=T_star)
         ts = ts.with_reference(B_star)
         print(f"[drive] eps {dr.resistivity:g} h_r^2 = {ts.resistivity:.3e} per step, B* smoothed by "
               f"{dr.reference_smoothing:g} h_r^2, ||B - B*|| / ||B|| = "
@@ -332,8 +336,7 @@ def main(cfg, fit=None):
                 # mean of a function of the label
                 scale = dict(scale=pr.beta / beta)
                 p_q, beta = scale["scale"] * p_q, pr.beta
-            err, const = pressure_error(seq, compute_force(state.B_n, seq)[1], s_q, p_q,
-                                        ERROR_BINS)
+            err, const = pressure_error(seq, compute_force(state.B_n, seq)[1], s_q, p_q)
             results["pressure"]["rebuilds"].append(dict(step=it, label_it=info, error=err, constant=const,
                                                         beta=beta, **scale, **record))
             print(f"[pressure] step {it}: |p - p*| / |p*| {err:.3e} in the gauge <p> = <p*> (p + C, "
@@ -469,8 +472,8 @@ def main(cfg, fit=None):
     kwargs = cfg.relax_kwargs()
     newton = 'Gauss-Newton penalty=%g tol=%.1e maxiter=%d mass-solve-tol=%.0e' % (
         n.penalty, n.tol, n.maxiter, n.mass_solve_tol)
-    print(f"\n=== {newton if d.newton else 'gradient descent'}"
-          f"  smoothing@{ts.velocity_smoothing_scale:.3e}  steps<={b.steps} chunk={b.chunk} "
+    method = newton if d.newton else f"gradient descent  smoothing@{ts.velocity_smoothing_scale:.3e}"
+    print(f"\n=== {method}  steps<={b.steps} chunk={b.chunk} "
           f"tol={kwargs['tol']:.1e} stall={kwargs['stall']}"
           + (f"  drive: resistivity={dr.resistivity:g} h_r^2" if dr else "") + " ===", flush=True)
 

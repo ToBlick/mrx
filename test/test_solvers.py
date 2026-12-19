@@ -154,7 +154,7 @@ def test_reorthogonalised_minres_terminates():
     iterations up to the round-off of float32, in which it runs, which the three-term recurrence alone does not on a
     spectrum over several decades. Spectrum 1e-2 .. 1e2 with 10 negative eigenvalues, SPD preconditioner. True
     relative residual measured 2026-10-14 in float64: 1.6e-12 reorthogonalised, 0.24 with the three-term recurrence
-    alone; 2026-10-21 in float32: 7.1e-4 and 0.40, the first about the condition number times the float32
+    alone. Measured 2026-10-21 in float32: 7.1e-4 and 0.40, the first about the condition number times the float32
     round-off."""
     rng = np.random.default_rng(0)
     Q, _ = np.linalg.qr(rng.standard_normal((N, N)))

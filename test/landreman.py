@@ -21,13 +21,14 @@ from __future__ import annotations
 import numpy as np
 from scipy.io import netcdf_file
 
+from mrx.equilibria.indata import MU0
+
 TWO_PI = 2.0 * np.pi
 NFP = 2
 
 
 class Sheared:
-    """The sheared equilibrium with the paper's parameters. ``field``, ``psi`` and ``mu0_p`` take an array module
-    ``xp`` (numpy or jax.numpy), so the current is ``curl B`` by automatic differentiation."""
+    """The sheared equilibrium with the paper's parameters."""
 
     def __init__(self, eps=0.5, S=0.65, k_b=0.2, lam=6.0, kappa=1.0, n_rho=401):
         self.eps, self.S, self.k_b, self.lam, self.kappa = eps, S, k_b, lam, kappa
@@ -42,40 +43,16 @@ class Sheared:
         self._s = self._phi / self.phi_edge
 
     # the closed forms in Cartesian (x, y, z)
-    def field(self, x, xp=np):
+    def field(self, x):
         w = x[..., 0] + 1j * x[..., 1]
-        wb = xp.conj(w)
-        K = wb * xp.sqrt(1 + self.eps / wb ** 2)
+        wb = np.conj(w)
+        K = wb * np.sqrt(1 + self.eps / wb ** 2)
         Xi = w * K + np.pi / 2 - self.S
-        e = xp.exp(-1j * self.lam * x[..., 2])
-        H = 1j * self.kappa * e * xp.sin(Xi) / (2 * K)
-        return xp.stack([xp.real(H), xp.imag(H), self.kappa / self.lam * xp.real(e * xp.cos(Xi))], axis=-1)
-
-    def psi(self, x, xp=np):
-        return (xp.sin(self.lam * x[..., 2]) ** 2 + (self.lam * self.field(x, xp)[..., 2] / self.kappa) ** 2) / 2
-
-    def mu0_p(self, x, xp=np):
-        """``mu0 p``, zero on the wall."""
-        return (self.kappa / self.lam) ** 2 * (self.k_b ** 2 / 2 - self.psi(x, xp))
-
-    def current(self, x):
-        """``mu0 J = curl B`` at the points ``x`` ``(n, 3)``, by automatic differentiation of the closed form."""
-        import jax
-        import jax.numpy as jnp
-        dB = np.asarray(jax.vmap(jax.jacfwd(lambda y: self.field(y, jnp)))(jnp.asarray(x, dtype=jnp.float64)))
-        return np.stack([dB[:, 2, 1] - dB[:, 1, 2], dB[:, 0, 2] - dB[:, 2, 0], dB[:, 1, 0] - dB[:, 0, 1]], axis=-1)
+        e = np.exp(-1j * self.lam * x[..., 2])
+        H = 1j * self.kappa * e * np.sin(Xi) / (2 * K)
+        return np.stack([np.real(H), np.imag(H), self.kappa / self.lam * np.real(e * np.cos(Xi))], axis=-1)
 
     # the flux coordinates
-    def rho_at(self, x):
-        return np.sqrt(np.maximum(2.0 * self.psi(x), 0.0)) / self.k_b
-
-    def s_of_rho(self, rho):
-        return np.interp(rho, self._rho, self._s)
-
-    def s_at(self, x):
-        """The normalised toroidal flux at the Cartesian points ``x``."""
-        return self.s_of_rho(self.rho_at(x))
-
     def iota(self, s):
         """The transform per full turn on the surface ``s``, positive."""
         return np.interp(s, self._s, self._iota)
@@ -129,10 +106,6 @@ class Sheared:
         _, t = residual(sigma)
         a, b = axes(sigma)
         return np.stack((a * np.cos(t), b * np.sin(t), -np.arcsin(Y) / self.lam), axis=-1)
-
-    def axis(self, phi):
-        """The magnetic axis at the azimuths ``phi``."""
-        return self.point(np.zeros_like(phi), np.zeros_like(phi), phi)
 
     def _logical_2form(self, rho, theta, zeta, h=1e-4):
         """``J DF^-1 B`` of the exact field at logical points (``zeta`` in field periods), ``DF`` by fourth-order
@@ -192,7 +165,7 @@ class Sheared:
         phi = np.interp(rho, self._rho, self._phi)
         q, a = self._derivs(self.k_b * np.maximum(rho, 1e-12))
         iotaf = a / q
-        presf = (self.kappa / self.lam) ** 2 * self.k_b ** 2 / 2 * (1.0 - s) / (4e-7 * np.pi)
+        presf = (self.kappa / self.lam) ** 2 * self.k_b ** 2 / 2 * (1.0 - s) / MU0
         with netcdf_file(path, "w") as f:
             f.createDimension("radius", ns)
             f.createDimension("mn_mode", len(xm))
@@ -209,10 +182,7 @@ class Sheared:
             var("rmnc", rmnc, ("radius", "mn_mode"))
             var("zmns", zmns, ("radius", "mn_mode"))
             var("lmns", lmns, ("radius", "mn_mode"))
-            phipf = np.gradient(phi, s, edge_order=2)
             var("phi", phi, ("radius",))
-            var("phipf", phipf, ("radius",))
-            var("chipf", iotaf * phipf, ("radius",))
             var("iotaf", iotaf, ("radius",))
             var("presf", presf, ("radius",))
         return path
@@ -225,7 +195,7 @@ class Sheared:
         row = lambda v: " ".join(f"{x:.17g}" for x in v)  # noqa: E731
         lines = [f"NFP = {NFP}", f"PHIEDGE = {float(self.phi_edge)!r}", "NCURR = 0",
                  "PMASS_TYPE = 'cubic_spline'", f"AM_AUX_S = {row(s)}",
-                 f"AM_AUX_F = {row(self.mu0_p_of_s(s) / (4e-7 * np.pi))}",
+                 f"AM_AUX_F = {row(self.mu0_p_of_s(s) / MU0)}",
                  "PIOTA_TYPE = 'cubic_spline'", f"AI_AUX_S = {row(s)}", f"AI_AUX_F = {row(self.iota(s))}"]
         lines += [f"RBC({int(n) // NFP},{int(m)}) = {float(r)!r}  ZBS({int(n) // NFP},{int(m)}) = {float(z)!r}"
                   for m, n, r, z in zip(xm, xn, rmnc[0], zmns[0]) if abs(r) > 1e-14 or abs(z) > 1e-14]
