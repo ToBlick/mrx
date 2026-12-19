@@ -7,6 +7,11 @@ larger of the merit of the field (:mod:`mrx.relaxation.merit`) and that of the o
 chunk boundary, it stalls, or the step budget is spent. The fixed point satisfies ``J x B = grad p``, where ``p`` is the
 pressure that keeps the flow divergence-free, so the result is a finite-beta equilibrium.
 
+With ``--vacuum`` the script writes the vacuum field of the domain, the harmonic 2-form with the file's
+toroidal flux (:func:`mrx.relaxation.initial_conditions.vacuum_field`), as ``checkpoints/state_000000.h5`` and stops:
+the vacuum is solved with the sequence's nullspaces and needs no relaxation. With ``--mesh.align`` the pole goes onto
+the vacuum's axis first. The ``summary`` of ``relax.json`` then has ``stop`` ``vacuum``.
+
 With ``--drive.resistivity C`` every step is followed by a resistive step of size ``C h_r^2`` (``h_r`` the radial
 cell size) that pulls the current towards that of the ``--drive.reference`` field. The reference is first smoothed
 by one heat step of ``--drive.reference-smoothing`` h_r^2 and can be given an island chain with ``--drive.chain``
@@ -94,8 +99,9 @@ Output (in ``--output.out``):
                                  ``qoi``, the
                                  per-chunk ``timing`` (the step range, the seconds of its compiled steps and the
                                  seconds outside them before it, :class:`mrx.relaxation.loop.RelaxResult`) and the
-                                 ``summary``, whose ``stop`` is ``converged``, ``stalled`` or ``steps``, with the
-                                 merits reached (``merit`` and ``m_out``). The file is rewritten after every chunk.
+                                 ``summary``, whose ``stop`` is ``converged``, ``stalled``, ``steps`` or ``vacuum``,
+                                 with the merits reached (``merit`` and ``m_out``). The file is rewritten after every
+                                 chunk.
                                  ``timings`` holds the wall times of the run's phases, each ``{"seconds": s,
                                  "compile": c}`` with ``c`` the part JAX spent compiling (:mod:`mrx.timings`):
                                  ``started`` (the epoch time at the start, the clock of a job's ``run.ts``),
@@ -208,7 +214,7 @@ def main(cfg, fit=None):
     def start_field(sq):
         """``(B, ic, B_file)``: the start field on the installed map of ``sq``, the geometry file's field ``B_file``
         with the target current along it with --current.start (the record of that in ``ic["start"]``)."""
-        B_file, ic = initial_field(sq)
+        B_file, ic = initial_field(sq, bool(cfg.vacuum))
         if not cu.start:
             return B_file, check_label(sq, B_file, ic), B_file
         t1 = time.perf_counter()
@@ -252,7 +258,7 @@ def main(cfg, fit=None):
                 print(f"[restart] the iota loop's current target, near the wall {iota_target[-1]:+.4e} T m", flush=True)
     else:
         t1 = time.perf_counter()
-        if cfg.mesh and seq.equilibrium["kind"] == "indata":
+        if cfg.mesh and (seq.equilibrium["kind"] == "indata" or cfg.vacuum):
             # the first move needs no transport: the pole goes onto the vacuum's axis, and the vacuum is solved there
             recut = g.zeta == "axis-normal"
             start = mesh_motion.vacuum_start(seq, lambda sq: start_field(sq)[0], recut)
@@ -300,6 +306,15 @@ def main(cfg, fit=None):
                     fh.attrs["iota_target"] = iota_target
         timings["checkpoints"].append(dict(since(t_ck), name=name))
     checkpoint(f"state_{it0:06d}.h5", state, it0)
+    if cfg.vacuum:
+        # the vacuum field is the run's result: no relaxation
+        results["summary"] = dict(steps=0, stop="vacuum", resid_final=float(state.best.resid))
+        timings.update(total=since(started), compile=compile_seconds(started, time.time()))
+        with open(os.path.join(out, "relax.json"), "w") as fh:
+            json.dump(results, fh, indent=1)
+        print(f"[vacuum] squared force residual {float(state.best.resid):.3e}, wrote {out}/relax.json and "
+              f"{ckpt_dir}/state_{it0:06d}.h5", flush=True)
+        return out
     if cu.start and not cfg.output.restart:
         checkpoint("vacuum.h5", initial_state(B_file, ts, step=it0), it0)
 

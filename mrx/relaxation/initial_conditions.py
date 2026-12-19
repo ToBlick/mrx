@@ -16,7 +16,8 @@ is that of the new toroidal coordinate, so the field is the file's (:func:`_cleb
 
 A state without a field, the map of a VMEC input namelist filled from its boundary (``kind`` ``"indata"``), starts
 from the vacuum field instead: the harmonic 2-form with the namelist's toroidal flux ``PHIEDGE``
-(:func:`vacuum_field`). It has no current and no pressure.
+(:func:`vacuum_field`). It has no current and no pressure. ``initial_field(seq, vacuum=True)`` gives the vacuum
+field of any file's domain, with the toroidal flux of the file's field.
 """
 from __future__ import annotations
 
@@ -96,16 +97,18 @@ def vacuum_field(seq, flux):
     return h * (flux / toroidal_flux(seq, h))
 
 
-def initial_field(seq):
+def initial_field(seq, vacuum=False):
     """The initial field of the sequence's geometry file. Returns ``(B, info)``.
 
     ``info`` holds numbers worth recording: ``kind``, the divergence ``div``, ``nfp``,
-    ``iota_axis`` and ``iota_edge`` (per full turn) and ``wall_discarded``, or for the vacuum field of a namelist
-    ``kind``, ``nfp``, ``flux`` and ``div``."""
+    ``iota_axis`` and ``iota_edge`` (per full turn) and ``wall_discarded``, or for a vacuum field ``kind``, ``nfp``,
+    ``flux`` and ``div``. With ``vacuum`` the field is the vacuum field of the domain with the toroidal flux of the
+    file's field (:func:`vacuum_field`). A namelist's field is that vacuum anyway."""
     eq = seq.equilibrium
-    if eq["kind"] == "indata":
-        B = vacuum_field(seq, eq["indata"].phiedge)
-        return B, dict(kind="indata", nfp=int(seq.nfp), flux=float(toroidal_flux(seq, B)),
+    if eq["kind"] == "indata" or vacuum:
+        flux = eq["indata"].phiedge if eq["kind"] == "indata" else toroidal_flux(seq, potential_two_form(seq)[0])
+        B = vacuum_field(seq, flux)
+        return B, dict(kind=eq["kind"], nfp=int(seq.nfp), flux=float(toroidal_flux(seq, B)),
                        div=float(compute_divergence_norm(B, seq)))
     B, wall = potential_two_form(seq)
     iota = eq["profiles"]["iota"]
