@@ -91,8 +91,12 @@ conversions `lift`, `to_working`, `low`. A solve returns its accumulated solutio
   `write_checkpoint` / `read_checkpoint` / `read_field` / `checkpoint_attrs`. Constants `CFL`, `SMOOTHING_C`.
 - `newton.py`: `second_variation`, `target_direction`, `spline_preconditioner`, the defaults `NEWTON_PENALTY`,
   `NEWTON_TOL`, `NEWTON_MAXITER`, `NEWTON_MASS_SOLVE_TOL`.
-- `seeding.py`: `energy_seed`, `parallel_seed`, `resonances`. No resonance in the iota range: warns and returns the
-  field unseeded.
+- `seeding.py`: `energy_seed`, `parallel_seed`, `straight_field_line_angle`, `resonances`, `band_splines`. Chains
+  the mesh samples (`m <= n_theta/2`, `n <= n_zeta/2` per period), profiles the splines of `shells.profile_basis`
+  (`cells` = `--pressure.cells` or `profile_cells`) whose support meets the band `|x - x0| < 1/m`, without the
+  first and last spline (zero at the axis and on the wall), phase and the amplitude `dBr` (a pairing, weight
+  centred on the surface, cut by the wall) in the field's own straight-field-line angle. No resonance in the iota
+  range: warns and returns the field unseeded.
 - `initial_conditions.py`: `initial_field`, `potential_two_form`. The field is in the file's units, tesla, not
   normalised (since #58): E, F, helicity in T^2 m^3, T^2 m^1/2, T^2 m^4 per field period.
 - `config.py`: tyro dataclasses `RelaxConfig(geometry, iota, seed, descent, newton, budget, drive, pressure, current, mesh,

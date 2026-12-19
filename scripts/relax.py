@@ -182,7 +182,7 @@ def main(cfg, fit=None):
                              "it with --geometry.zeta phi")
 
     pr, cu = cfg.pressure, cfg.current
-    # the profile space of the targets and the loop: --pressure.cells, or a quarter of the mesh's radial cells
+    # the profile space of the targets, the loop and the seeds: --pressure.cells, or a quarter of the mesh's radial cells
     cells = profile_cells(seq) if pr.cells is None else pr.cells
     params["profile_cells"] = cells
 
@@ -273,7 +273,7 @@ def main(cfg, fit=None):
         print(f"[label] flux label of the start field: CG {int(info)}, {time.perf_counter() - t1:.1f}s", flush=True)
     if cfg.seed and not cfg.iota:
         B_seeded, rows = energy_seed(seq, state.B_n, iotas=cfg.seed.iotas, amplitudes=cfg.seed.amplitudes,
-                                     scale=cfg.seed.scale, T=T_label)
+                                     scale=cfg.seed.scale, T=T_label, cells=cells)
         results["seed"] = rows
         state = initial_state(B_seeded, ts, step=it0)
 
@@ -304,7 +304,8 @@ def main(cfg, fit=None):
             B_star = resistive_step(B_star, seq, dr.reference_smoothing * h_r_sq)[0]
         if dr.chain is not None:
             T_star = label(seq, B_star, pr.anisotropy, tol=pr.label_tol)[1]
-            B_star, results["drive"] = energy_seed(seq, B_star, iotas=(dr.chain,), amplitudes=(dr.eps,), T=T_star)
+            B_star, results["drive"] = energy_seed(seq, B_star, iotas=(dr.chain,), amplitudes=(dr.eps,), T=T_star,
+                                                   cells=cells)
         ts = ts.with_reference(B_star)
         print(f"[drive] eps {dr.resistivity:g} h_r^2 = {ts.resistivity:.3e} per step, B* smoothed by "
               f"{dr.reference_smoothing:g} h_r^2, ||B - B*|| / ||B|| = "
@@ -395,7 +396,7 @@ def main(cfg, fit=None):
             if miss >= AT_TARGET * iota_max:
                 return state, False
             B_seeded, rows = energy_seed(seq, state.B_n, iotas=cfg.seed.iotas, amplitudes=cfg.seed.amplitudes,
-                                         scale=cfg.seed.scale, T=T_label)
+                                         scale=cfg.seed.scale, T=T_label, cells=cells)
             results["seed"] = rows
             results["iota"]["seed_step"] = it
             print(f"[seed] step {it}: the weak residual of the transform {miss:.2e} < {AT_TARGET:g} of its largest value, "

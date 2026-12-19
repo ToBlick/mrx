@@ -166,10 +166,37 @@ field of a restart, so that the relaxation can open island chains
 ({func}`mrx.relaxation.seeding.energy_seed`). The seeds sit at the rational
 surfaces of the field's own transform. It is measured on the field's flux
 label as a function of $s$, the same label the iota and pressure targets use,
-and never taken from the file. The seeds' radial profiles are functions of
-$s$ too, so a seed sits on its resonant surface wherever the mesh puts it. The amplitudes lower the energy the most, or are given per
-chain with `--seed.iotas` and `--seed.amplitudes`. With `--iota.target` the
-seed waits until the transform is at its target (see below).
+and never taken from the file. Every chain $(m, n)$ in the field's transform
+range that the mesh samples, $m \le n_\theta/2$ and $n \le n_\zeta/2$ with the
+mesh's cell counts per field period, is seeded, on each surface where the
+transform takes its value. This sampling rule is the only way the mesh enters
+the list of chains.
+
+A seed is $\delta B = \nabla \times (a(x) \cos\alpha \, B / |B|)$ with
+$x = \sqrt{s}$ and the phase $\alpha = 2\pi(m\theta^* - n\zeta)$ in a
+straight-field-line angle $\theta^*$ of the field itself. The angle comes from
+a weak solve of the magnetic differential equation with the operator of the
+flux label, so the phase is constant along the field lines of the resonant
+surface whatever the mesh's angles. The profile $a$ is a combination of the
+splines in $s$ of the profile space of the pressure and current targets
+(`--pressure.cells`, by default a quarter of the radial cells) whose support
+meets the band $|x - x_0| < 1/m$ around the resonant surface $x_0$. So the
+seed refines with the mesh like the targets. The last spline, the only one
+nonzero on the wall, is left out, so the seed's potential is zero there and
+its resonant field goes to zero at the wall; the energy optimum sets the
+amplitude of a chain near the wall like any other. The first, the only one
+nonzero at the axis, is left out too. A surface whose predicted island reaches
+the wall is marked in the printout.
+
+By default the profiles lower the energy the most. With `--seed.iotas` and
+`--seed.amplitudes` each named chain gets the seed of least energy with the
+given resonant amplitude $\delta B_r$. It is the amplitude of the motion of a
+field line in $x$ per field period near the resonant surface,
+$dx/d\zeta = \delta B_r \sin\alpha$, and comes from a pairing of the seed with
+a band weight, a load vector and no point values. The island it opens has
+the width $w = \sqrt{8 |\delta B_r| n_{fp} / (\pi m \, |d\iota/dx|)}$ in $x$,
+which the seed record holds as `w`. With `--iota.target` the seed waits until
+the transform is at its target (see below).
 
 ## Prescribed pressure
 

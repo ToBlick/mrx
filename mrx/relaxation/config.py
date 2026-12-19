@@ -120,9 +120,9 @@ class Seed:
         default=False, metadata=dict(record="seed"))
     """Add island seeds to the start field (the initial field or the --output.restart checkpoint)."""
     iotas: Optional[tuple[float, ...]] = None
-    """The rotational transforms nfp n / m of the island chains to seed. Unset, every resonance in the iota range of the field, measured on its flux label, is seeded."""
+    """The rotational transforms nfp n / m of the island chains to seed, each the nearest chain the mesh samples. Unset, every resonance in the iota range of the field, measured on its flux label, that the mesh samples is seeded: m <= n_theta / 2 and n <= n_zeta / 2 per field period."""
     amplitudes: Optional[tuple[float, ...]] = None
-    """One signed amplitude per --seed.iotas value: the resonant normal field |dB^r| / |B^zeta| at the resonant surface. Unset, the amplitudes minimise the energy."""
+    """One signed amplitude per --seed.iotas value: the resonant amplitude dBr of the seed, the motion in sqrt(s) of a field line per field period, dx / dzeta = dBr sin(alpha) near the resonant surface (mrx.relaxation.seeding). The seed is the one of least energy with that amplitude. Unset, the amplitudes minimise the energy."""
     scale: float = 1.0
     """The factor applied to the whole seed perturbation."""
 
@@ -185,9 +185,9 @@ class Drive:
     reference_smoothing: float = 0.1
     """Smooth B* by one resistive diffusion step of this size in units of h_r^2, which removes current sheets on its rational surfaces. 0 skips it."""
     chain: Optional[float] = None
-    """Add to B* the island seed of the chain at this rotational transform nfp n / m."""
+    """Add to B* the island seed of the chain at this rotational transform nfp n / m, the nearest one the mesh samples (see --seed.iotas)."""
     eps: float = 0.0
-    """The signed amplitude of that seed: the resonant normal field |dB^r| / |B^zeta| at the resonant surface."""
+    """The signed amplitude of that seed, its resonant amplitude dBr (see --seed.amplitudes)."""
 
     def __post_init__(self):
         if self.resistivity and self.reference is None:
@@ -215,7 +215,7 @@ class Pressure:
     label_check: bool = True
     """Stop a fresh run that needs the flux label (targets or a seed) when its start field's transform is too small for it: (iota a / R)^2 below 100 kperp (mrx.flux_label.label_check), the vacuum of an axisymmetric domain for one. --pressure.no-label-check makes it a warning."""
     cells: Optional[int] = None
-    """The number of cells of the profile space, cubic splines in s with breakpoints uniform in s, shared by the pressure (the shells), the current (the slips), the transform's loop and the fit of scripts/pressure_fit.py (mrx.relaxation.shells.profile_basis). Unset, a quarter of the mesh's radial cells, rounded up (mrx.relaxation.shells.profile_cells)."""
+    """The number of cells of the profile space, cubic splines in s with breakpoints uniform in s, shared by the pressure (the shells), the current (the slips), the transform's loop, the profiles of the island seeds and the fit of scripts/pressure_fit.py (mrx.relaxation.shells.profile_basis). Unset, a quarter of the mesh's radial cells, rounded up (mrx.relaxation.shells.profile_cells)."""
 
     def __post_init__(self):
         if self.beta is not None and self.scale != 1.0:

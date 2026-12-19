@@ -72,9 +72,10 @@ def _conductivity(seq, B_jk, anisotropy):
     return (anisotropy * seq.metric_inv_jkl + bb) * J[:, None, None]
 
 
-def flux_label_operator(seq, B_jk, anisotropy=ANISOTROPY):
+def flux_label_operator(seq, B_jk, anisotropy=ANISOTROPY, space=None):
     """The anisotropic diffusion operator ``T -> int (b.grad T)(b.grad w) + kperp grad T.grad w dV`` on the
-    0-forms of ``seq.even`` that vanish on the wall, as a function returning the dual 0-form.
+    0-forms of ``space``, as a function returning the dual 0-form. The default ``space`` is ``seq.even``, the
+    0-forms of the label that vanish on the wall.
 
     ``B_jk`` are the reference components of the field at the quadrature points
     (``seq.odd.evaluate_at_quadrature(B, 2)``). The operator is symmetric and positive definite for
@@ -84,10 +85,10 @@ def flux_label_operator(seq, B_jk, anisotropy=ANISOTROPY):
     applied by the sum-factorised kernel of the mass matrices. So like every operator it takes a float array or the
     accurate precision of the solves (a :class:`~mrx.double_single.DS` in float32) and returns the same.
     """
-    even = seq.even
+    space = seq.even if space is None else space
     K = _conductivity(seq, jnp.asarray(B_jk), anisotropy)
     weights = (K * seq.quad.w[:, None, None]).reshape(tuple(int(n) for n in seq.quad.shape) + (3, 3))
-    plan, G, E = even.mass_plan[1], even.G[0], even.E(1)
+    plan, G, E = space.mass_plan[1], space.G[0], space.E(1)
 
     def apply(T):
         return G.T @ (E @ sumfact_apply(plan, weights, E.T @ (G @ T)))
@@ -101,9 +102,10 @@ def flux_label_operator(seq, B_jk, anisotropy=ANISOTROPY):
 RADIAL_WAVENUMBER = 2.0
 
 
-def flux_label_preconditioner(seq, B_jk, anisotropy=ANISOTROPY):
-    """An approximate inverse of :func:`flux_label_operator`: the k=0 Laplacian preconditioner ``P_L``,
-    rescaled per Fourier mode by how much the anisotropy changes the operator, ``W P_L W``.
+def flux_label_preconditioner(seq, B_jk, anisotropy=ANISOTROPY, space=None):
+    """An approximate inverse of :func:`flux_label_operator` on the 0-forms of ``space`` (``seq.even`` by default):
+    the k=0 Laplacian preconditioner ``P_L`` of that space, rescaled per Fourier mode by how much the anisotropy
+    changes the operator, ``W P_L W``.
 
     The operator is the Laplacian with the conductivity ``K`` in place of ``J G^-1``. For each radial layer of
     DoFs and each Fourier mode ``(m, n)`` of the two angles the ratio of their symbols is
@@ -120,7 +122,7 @@ def flux_label_preconditioner(seq, B_jk, anisotropy=ANISOTROPY):
     at 1e-2 / 1e-4 / 1e-6, ``P_L`` alone 206 / 1370 / more than 5000. Half of the remaining growth comes from the
     angles not being straight-field-line angles, where a Fourier mode is not a parallel eigenmode.
     """
-    even = seq.even
+    space = seq.even if space is None else space
     K = _conductivity(seq, jnp.asarray(B_jk), anisotropy)
     L = seq.metric_inv_jkl * seq.jacobian_j[:, None, None]
     nx, ny, nz = seq.quad.shape
@@ -142,14 +144,14 @@ def flux_label_preconditioner(seq, B_jk, anisotropy=ANISOTROPY):
                 + Xr[2][2] * n ** 2)
 
     scale = 1.0 / jnp.sqrt(form(Kr) / form(Lr))
-    E = even.E(0)
+    E = space.E(0)
 
     def W(x):
         X = (E.T @ x).reshape(s1, s2, s3)
         return E @ jnp.fft.ifft2(jnp.fft.fft2(X, axes=(1, 2)) * scale, axes=(1, 2)).real.ravel()
 
     def apply(x):
-        return W(even.L[0].precondition(W(x)))
+        return W(space.L[0].precondition(W(x)))
 
     return apply
 
