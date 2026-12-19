@@ -24,6 +24,7 @@ file of its own, and no test runs `scripts/relax.py`.
 | `test_shape_ad.py` | on shearedE: the vacuum field of the shape derivative is harmonic, its derivative matches central differences, and the frame metric is that of the map's Jacobian |
 | `test_solvers.py` | every solve inverts its operator to a multiple of `seq.tol`, and conjugate gradients and MINRES stop on the given norm of the true residual |
 | `test_poisson.py` | the Hodge Laplacians recover manufactured solutions within measured bands, and the preconditioners of a map precondition a nearby one |
+| `test_equilibrium_ad.py` | on the Solov'ev tokamak with both targets: the derivative of the field energy along a shape direction is the same by the forward sensitivity solve and by the adjoint solve |
 | `test_exact.py` | on the Solov'ev tokamak: the projected field, current and pressure against the exact ones, the observation error of the transform, Newton steps from a perturbed state back to the discrete equilibrium, the exact pressure and transform as targets are a fixed point next to the exact state, and the sensitivity column of a pressure spline is the change of the relaxed field |
 | `test_flux_label.py` | the label is the exact normalised toroidal flux to the discretisation, and the label at the shells' tolerance is the converged one |
 | `test_poincare.py` | the tracer follows closed-form lines exactly, gives the exact transform, and its sections `phi = const` are those of the map's sections |
