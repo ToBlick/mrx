@@ -154,7 +154,7 @@ def main(cfg, fit=None):
     from mrx.flux_label import label_check, radius_flux
     from mrx.timings import compile_seconds, since, timed
 
-    g, d, n, b, dr = cfg.geometry, cfg.descent, cfg.newton, cfg.budget, cfg.drive
+    g, n, b, dr = cfg.geometry, cfg.newton, cfg.budget, cfg.drive
     cache = compile_cache() if cfg.output.compile_cache else None
     print(f"[env] mrx from {mrx.__file__}  precision {mrx.DTYPE.name}  batch {g.max_batch or 'all'}  "
           f"compilation cache {cache or 'off'}", flush=True)
@@ -484,10 +484,8 @@ def main(cfg, fit=None):
                   f"{time.perf_counter() - t:.0f}s", flush=True)
     params["start_step"] = it0
     kwargs = cfg.relax_kwargs()
-    newton = 'Gauss-Newton penalty=%g tol=%.1e maxiter=%d mass-solve-tol=%.0e' % (
-        n.penalty, n.tol, n.maxiter, n.mass_solve_tol)
-    method = newton if d.newton else f"gradient descent  smoothing@{ts.velocity_smoothing_scale:.3e}"
-    print(f"\n=== {method}  steps<={b.steps} chunk={b.chunk} "
+    print(f"\n=== Gauss-Newton penalty={n.penalty:g} tol={n.tol:.1e} maxiter={n.maxiter} "
+          f"mass-solve-tol={n.mass_solve_tol:.0e}  steps<={b.steps} chunk={b.chunk} "
           f"tol={kwargs['tol']:.1e} stall={kwargs['stall']} stall-factor={kwargs['stall_factor']:g}"
           + (f"  drive: resistivity={dr.resistivity:g} h_r^2" if dr else "") + " ===", flush=True)
 
@@ -650,14 +648,14 @@ def main(cfg, fit=None):
         it = it0 + res.steps
         checkpoint(f"state_{it:06d}.h5", res.state, it)
         trace, qoi = res.trace, res.qoi
-        if mm and d.newton:
+        if mm:
             nit = np.abs(np.asarray(trace["newton_it"][-res.chunk:]))
             built.update(last=float(nit.mean()), cap=bool(nit.max() >= n.maxiter))
         last = {k: v[-1] for k, v in qoi.items() if k not in ("it", "wall")}
-        nit = np.asarray(trace["newton_it"]) if "newton_it" in trace else None
+        nit = np.asarray(trace["newton_it"])
         timings.update(chunks=[dict(steps=c["steps"], seconds=c["wall"], compile=c["compile"],
-                                    minres=None if nit is None else
-                                    nit[c["steps"][0] - it0 - 1:c["steps"][1] - it0].tolist()) for c in res.timing],
+                                    minres=nit[c["steps"][0] - it0 - 1:c["steps"][1] - it0].tolist())
+                               for c in res.timing],
                        loop=res.wall, total=since(started))
         results.update(
             trace=trace, qoi=qoi, timing=res.timing, stopping=res.checks,

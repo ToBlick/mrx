@@ -19,7 +19,7 @@ three ways of running them:
     converged (an all-reduce of the predicate per iteration) and a ``lax.cond`` whose predicate differs between
     fields evaluates both branches, so this is expected to be slower. It is measured, not assumed.
 
-Every mode does the same work: ``--*-steps`` relaxation steps per field in compiled chunks, no diagnostics in
+Every mode does the same work: ``--newton-steps`` Newton steps per field in compiled chunks, no diagnostics in
 between. The first call of a mode includes its compilation (or the load from the persistent cache when
 ``JAX_COMPILATION_CACHE_DIR`` holds it), the second call is the steady state. The compile stages and the cache
 hits of each first call are read from ``jax.monitoring`` (:class:`CompileMetrics`). The best residual and the final
@@ -42,7 +42,6 @@ import time
 import traceback
 
 MODES = ("serial", "shard_map", "jit_vmap")
-METHODS = ("gradient", "newton")
 # A failed mode's record holds the last TRACEBACK_CHARS characters of its traceback, so the JSON stays small.
 TRACEBACK_CHARS = 4000
 
@@ -132,13 +131,8 @@ def parse_args():
     ap.add_argument("--devices", type=int, default=0, help="chips to use, 0 = all")
     ap.add_argument("--factors", type=float, nargs="+", default=None,
                     help="scale factors of the start field, one field each (default 1 + 0.02 i, one per chip)")
-    ap.add_argument("--methods", nargs="+", choices=METHODS, default=list(METHODS),
-                    help="descent methods, run one after the other")
     ap.add_argument("--modes", nargs="+", choices=MODES, default=list(MODES),
                     help="ways of running the fields to time (see above)")
-    ap.add_argument("--gradient-steps", type=int, default=400,
-                    help="gradient descent steps per field, a multiple of --gradient-chunk")
-    ap.add_argument("--gradient-chunk", type=int, default=200, help="gradient descent steps per compiled chunk")
     ap.add_argument("--newton-steps", type=int, default=20, help="Newton steps per field, a multiple of --newton-chunk")
     ap.add_argument("--newton-chunk", type=int, default=10, help="Newton steps per compiled chunk")
     ap.add_argument("--out", default=None,
@@ -146,16 +140,14 @@ def parse_args():
                          "mrx.paths.runs_root)")
     args = ap.parse_args()
     # RelaxConfig rejects a non-multiple too, but only after the setup and under relax.py's --budget.* names.
-    budgets = dict(gradient=(args.gradient_steps, args.gradient_chunk), newton=(args.newton_steps, args.newton_chunk))
-    for method in args.methods:
-        steps, chunk = budgets[method]
-        if chunk < 1 or steps < chunk or steps % chunk:
-            raise SystemExit(f"--{method}-steps ({steps}) must be a positive multiple of --{method}-chunk ({chunk})")
+    steps, chunk = args.newton_steps, args.newton_chunk
+    if chunk < 1 or steps < chunk or steps % chunk:
+        raise SystemExit(f"--newton-steps ({steps}) must be a positive multiple of --newton-chunk ({chunk})")
     return args
 
 
 def main():
-    """Run the requested modes for each requested method and write ``<out>/multichip_results.json``."""
+    """Run the requested modes and write ``<out>/multichip_results.json``."""
     args = parse_args()
     os.environ.setdefault("MRX_DTYPE", "float32")
     t_process = time.perf_counter()
@@ -174,7 +166,7 @@ def main():
     from mrx.nullspace import compute_nullspaces  # noqa: PLC0415
     from mrx.paths import runs_root  # noqa: PLC0415
     from mrx.precision import inner, lift  # noqa: PLC0415
-    from mrx.relaxation.config import Budget, Descent, Geometry, Method, RelaxConfig  # noqa: PLC0415
+    from mrx.relaxation.config import Budget, Geometry, RelaxConfig  # noqa: PLC0415
     from mrx.relaxation.initial_conditions import initial_field  # noqa: PLC0415
     # _chunk_body and _run_chunk are private: _chunk_body is the step that _run_chunk scans, and chunk_of below
     # rebuilds that scan with the stepper's arrays as an argument, replicated by shard_map and jit_vmap.
@@ -197,7 +189,7 @@ def main():
         image_name=os.environ.get("IMAGE_NAME"),
         devices=n_dev, device_kind=devices[0].device_kind, platform=devices[0].platform,
         dtype=mrx.DTYPE.name, geometry=args.geometry, resolution=list(args.resolution),
-        spline_degree=args.degree, factors=factors, cache=cache_settings(), methods={})
+        spline_degree=args.degree, factors=factors, cache=cache_settings())
 
     def write():
         with open(out_path, "w") as fh:
@@ -232,172 +224,169 @@ def main():
     mesh = jax.make_mesh((n_dev,), ("eq",), axis_types=(AxisType.Explicit,), devices=devices)
     mesh_auto = jax.make_mesh((n_dev,), ("eq",), axis_types=(AxisType.Auto,), devices=devices)
 
-    for method in args.methods:
-        steps = args.newton_steps if method == "newton" else args.gradient_steps
-        chunk = args.newton_chunk if method == "newton" else args.gradient_chunk
-        cfg = RelaxConfig(geometry=geom, descent=Descent(method=Method(method)), budget=Budget(steps=steps, chunk=chunk))
-        ts = cfg.stepper(seq)
-        states = [initial_state(B0 * f, ts) for f in factors]
-        jax.block_until_ready(states)
-        E0_list = [energy_of(st.B_n) for st in states]
-        rec = dict(n_steps=steps, chunk=chunk, n_equilibria=len(factors), E0=E0_list,
-                   initial_resid=[float(st.best.resid) for st in states])
-        results["methods"][method] = rec
-        print(f"\n================ {method.upper()} ({steps} steps x {len(factors)} equilibria, chunk {chunk}) "
-              f"================", flush=True)
+    steps, chunk = args.newton_steps, args.newton_chunk
+    cfg = RelaxConfig(geometry=geom, budget=Budget(steps=steps, chunk=chunk))
+    ts = cfg.stepper(seq)
+    states = [initial_state(B0 * f, ts) for f in factors]
+    jax.block_until_ready(states)
+    E0_list = [energy_of(st.B_n) for st in states]
+    rec = dict(n_steps=steps, chunk=chunk, n_equilibria=len(factors), E0=E0_list,
+               initial_resid=[float(st.best.resid) for st in states])
+    results["newton"] = rec
+    print(f"\n================ NEWTON ({steps} steps x {len(factors)} equilibria, chunk {chunk}) "
+          f"================", flush=True)
 
-        def timed_first(label, fn):
-            """Run ``fn`` once (1 chunk, the call that compiles) and record its time and compile counters."""
-            before = metrics.snapshot()
-            t = time.perf_counter()
-            out = fn()
-            jax.block_until_ready(out)
-            dt = time.perf_counter() - t
-            comp = CompileMetrics.summary(CompileMetrics.delta(metrics.snapshot(), before))
-            print(f"[{method} {label}] first chunk (compile + 1 chunk): {dt:.2f}s  compile: trace {comp['trace_s']:.1f}s "
-                  f"lower {comp['lower_s']:.1f}s backend {comp['backend_compile_s']:.1f}s  cache hits "
-                  f"{comp['cache_hits']} misses {comp['cache_misses']}", flush=True)
-            return out, dt, comp
+    def timed_first(label, fn):
+        """Run ``fn`` once (1 chunk, the call that compiles) and record its time and compile counters."""
+        before = metrics.snapshot()
+        t = time.perf_counter()
+        out = fn()
+        jax.block_until_ready(out)
+        dt = time.perf_counter() - t
+        comp = CompileMetrics.summary(CompileMetrics.delta(metrics.snapshot(), before))
+        print(f"[{label}] first chunk (compile + 1 chunk): {dt:.2f}s  compile: trace {comp['trace_s']:.1f}s "
+              f"lower {comp['lower_s']:.1f}s backend {comp['backend_compile_s']:.1f}s  cache hits "
+              f"{comp['cache_hits']} misses {comp['cache_misses']}", flush=True)
+        return out, dt, comp
 
-        # --- serial: one chip, one field after another ------------------------------------------------
-        serial_final = None
-        if "serial" in args.modes:
-            def run(state, it0):
-                return _run_chunk(ts, state, jnp.asarray(it0), chunk)
+    # --- serial: one chip, one field after another ------------------------------------------------
+    serial_final = None
+    if "serial" in args.modes:
+        def run(state, it0):
+            return _run_chunk(ts, state, jnp.asarray(it0), chunk)
 
-            def relax_one(state):
-                """All chunks of one field on one chip, with the best residual after each chunk."""
-                chunk_resids = []
-                for c in range(steps // chunk):
-                    state, _ = run(state, c * chunk)
-                    chunk_resids.append(state.best.resid)
-                return state, chunk_resids
-
-            try:
-                _, t_first, comp = timed_first("serial", lambda: run(states[0], 0)[0])
-                walls, finals, E_finals, dE_list = [], [], [], []
-                per_chunk_ser = {str((c + 1) * chunk): [] for c in range(steps // chunk)}
-                for i, st in enumerate(states):
-                    t = time.perf_counter()
-                    fin, c_resids = relax_one(st)
-                    jax.block_until_ready(fin)
-                    walls.append(time.perf_counter() - t)
-                    finals.append(fin)
-                    for c_idx, cr in enumerate(c_resids):
-                        per_chunk_ser[str((c_idx + 1) * chunk)].append(float(cr))
-                    E_fin = energy_of(fin.B_n)
-                    dE_i = E0_list[i] - E_fin
-                    E_finals.append(E_fin)
-                    dE_list.append(dE_i)
-                    print(f"  [serial eq {i}] factor={factors[i]:.3f}  wall={walls[-1]:.2f}s  "
-                          f"best_resid={float(fin.best.resid):.4e}  dE={dE_i:.4e}", flush=True)
-                serial_final = finals
-                total = float(sum(walls))
-                rec["serial"] = dict(t_first_s=t_first, first_call_compile=comp, t_warm_total_s=total,
-                                     t_warm_per_eq_s=walls, t_per_eq_s=total / len(states),
-                                     t_per_step_per_eq_s=total / len(states) / steps,
-                                     best_resid=[float(f.best.resid) for f in finals],
-                                     best_resid_by_chunk=per_chunk_ser,
-                                     E_final=E_finals, energy_drop=dE_list)
-                print(f"[{method} serial] warm total ({len(states)} equilibria on 1 chip): {total:.2f}s "
-                      f"({total / len(states):.2f}s / eq)", flush=True)
-            except Exception as exc:  # noqa: BLE001  (record and go on with the other modes)
-                rec["serial"] = _failure(exc)
-            write()
-
-        stacked = jax.tree.map(lambda *xs: jnp.stack(xs), *states)
-        ts_dyn, ts_static = eqx.partition(ts, eqx.is_array)
-
-        def chunk_of(ts_dyn_, state, it0):
-            """``chunk`` steps of one field, the body of ``mrx.relaxation.loop._run_chunk``."""
-            ts_ = eqx.combine(ts_dyn_, ts_static)
-            return jax.lax.scan(lambda st, it: _chunk_body(ts_, st, it), state, it0 + jnp.arange(1, chunk + 1))
-
-        def relax_batch(fn, ts_args, batch):
-            """All chunks of the stacked fields with fn, with each chunk's best residuals, per-step dE and newton_it."""
-            chunk_best_resids = []
-            chunk_dEs = []
-            chunk_newton_its = []
+        def relax_one(state):
+            """All chunks of one field on one chip, with the best residual after each chunk."""
+            chunk_resids = []
             for c in range(steps // chunk):
-                batch, tr = fn(ts_args, batch, jnp.asarray(c * chunk, dtype=jnp.int32))
-                chunk_best_resids.append(batch.best.resid)
-                chunk_dEs.append(tr["dE"])
-                chunk_newton_its.append(tr["newton_it"])
-            return batch, chunk_best_resids, chunk_dEs, chunk_newton_its
+                state, _ = run(state, c * chunk)
+                chunk_resids.append(state.best.resid)
+            return state, chunk_resids
 
-        # --- shard_map: the per-device program, one field per chip --------------------------------------
-        if "shard_map" in args.modes:
-            try:
-                def per_device(ts_dyn_, local, it0):
-                    if jax.tree.leaves(local)[0].shape[0] == 1:      # one field per chip: the serial program
-                        st, tr = chunk_of(ts_dyn_, jax.tree.map(lambda x: x[0], local), it0)
-                        return jax.tree.map(lambda x: x[None], (st, tr))
-                    return jax.lax.map(lambda s: chunk_of(ts_dyn_, s, it0), local)
-
-                # check_vma=True rejects mrx.solvers.refine: its iteration count starts at 0 on all chips, then varies.
-                sharded = jax.jit(jax.shard_map(per_device, mesh=mesh, in_specs=(P(), P("eq"), P()),
-                                                out_specs=P("eq"), check_vma=False))
-                ts_rep = jax.device_put(ts_dyn, NamedSharding(mesh, P()))
-                batch0 = jax.device_put(stacked, NamedSharding(mesh, P("eq")))
-                rec["shard_map"] = _parallel(
-                    "shard_map",
-                    lambda: sharded(ts_rep, batch0, jnp.asarray(0, dtype=jnp.int32))[0],
-                    lambda: relax_batch(sharded, ts_rep, batch0),
-                    timed_first, serial_final, factors, steps, chunk, method, E0_list, energy_of, jax, np)
-            except Exception as exc:  # noqa: BLE001
-                rec["shard_map"] = _failure(exc)
-            write()
-
-        # --- jit_vmap: global view, the batch axis sharded and partitioned by the compiler ---------------
-        if "jit_vmap" in args.modes:
-            rep, bat = NamedSharding(mesh_auto, P()), NamedSharding(mesh_auto, P("eq"))
-            ts_rep = jax.device_put(ts_dyn, rep)
-            batch0 = jax.device_put(stacked, bat)
-            variant = "vmap(spmd_axis_name='eq')"
-            try:
-                batched = jax.jit(jax.vmap(chunk_of, in_axes=(None, 0, None), spmd_axis_name="eq"),
-                                  in_shardings=(rep, bat, rep), out_shardings=bat)
-
-                def go_first():
-                    with jax.set_mesh(mesh_auto):
-                        return batched(ts_rep, batch0, jnp.asarray(0, dtype=jnp.int32))[0]
-
-                def go():
-                    with jax.set_mesh(mesh_auto):
-                        return relax_batch(batched, ts_rep, batch0)
-                r = _parallel("jit_vmap", go_first, go, timed_first, serial_final, factors, steps, chunk, method,
-                              E0_list, energy_of, jax, np)
-            except Exception as exc:  # noqa: BLE001  (retry with the shardings of the inputs alone)
-                print(f"[{method} jit_vmap] {variant} failed ({type(exc).__name__}: {exc}); retrying with plain "
-                      f"vmap and in_shardings", flush=True)
-                variant = "vmap + in_shardings"
-                try:
-                    batched = jax.jit(jax.vmap(chunk_of, in_axes=(None, 0, None)),
-                                      in_shardings=(rep, bat, rep), out_shardings=bat)
-                    r = _parallel("jit_vmap",
-                                  lambda: batched(ts_rep, batch0, jnp.asarray(0, dtype=jnp.int32))[0],
-                                  lambda: relax_batch(batched, ts_rep, batch0),
-                                  timed_first, serial_final, factors, steps, chunk, method, E0_list, energy_of, jax, np)
-                except Exception as exc2:  # noqa: BLE001
-                    r = _failure(exc2)
-            r["variant"] = variant
-            rec["jit_vmap"] = r
-            write()
-
-        for mode in ("shard_map", "jit_vmap"):
-            if "serial" in rec and mode in rec and "t_warm_total_s" in rec[mode] and "t_warm_total_s" in rec["serial"]:
-                rec[mode]["speedup_vs_serial"] = rec["serial"]["t_warm_total_s"] / rec[mode]["t_warm_total_s"]
-                print(f"[{method} {mode}] SPEEDUP vs serial (warm) = {rec[mode]['speedup_vs_serial']:.2f}x",
-                      flush=True)
+        try:
+            _, t_first, comp = timed_first("serial", lambda: run(states[0], 0)[0])
+            walls, finals, E_finals, dE_list = [], [], [], []
+            per_chunk_ser = {str((c + 1) * chunk): [] for c in range(steps // chunk)}
+            for i, st in enumerate(states):
+                t = time.perf_counter()
+                fin, c_resids = relax_one(st)
+                jax.block_until_ready(fin)
+                walls.append(time.perf_counter() - t)
+                finals.append(fin)
+                for c_idx, cr in enumerate(c_resids):
+                    per_chunk_ser[str((c_idx + 1) * chunk)].append(float(cr))
+                E_fin = energy_of(fin.B_n)
+                dE_i = E0_list[i] - E_fin
+                E_finals.append(E_fin)
+                dE_list.append(dE_i)
+                print(f"  [serial eq {i}] factor={factors[i]:.3f}  wall={walls[-1]:.2f}s  "
+                      f"best_resid={float(fin.best.resid):.4e}  dE={dE_i:.4e}", flush=True)
+            serial_final = finals
+            total = float(sum(walls))
+            rec["serial"] = dict(t_first_s=t_first, first_call_compile=comp, t_warm_total_s=total,
+                                 t_warm_per_eq_s=walls, t_per_eq_s=total / len(states),
+                                 t_per_step_per_eq_s=total / len(states) / steps,
+                                 best_resid=[float(f.best.resid) for f in finals],
+                                 best_resid_by_chunk=per_chunk_ser,
+                                 E_final=E_finals, energy_drop=dE_list)
+            print(f"[serial] warm total ({len(states)} equilibria on 1 chip): {total:.2f}s "
+                  f"({total / len(states):.2f}s / eq)", flush=True)
+        except Exception as exc:  # noqa: BLE001  (record and go on with the other modes)
+            rec["serial"] = _failure(exc)
         write()
+
+    stacked = jax.tree.map(lambda *xs: jnp.stack(xs), *states)
+    ts_dyn, ts_static = eqx.partition(ts, eqx.is_array)
+
+    def chunk_of(ts_dyn_, state, it0):
+        """``chunk`` steps of one field, the body of ``mrx.relaxation.loop._run_chunk``."""
+        ts_ = eqx.combine(ts_dyn_, ts_static)
+        return jax.lax.scan(lambda st, it: _chunk_body(ts_, st, it), state, it0 + jnp.arange(1, chunk + 1))
+
+    def relax_batch(fn, ts_args, batch):
+        """All chunks of the stacked fields with fn, with each chunk's best residuals, per-step dE and newton_it."""
+        chunk_best_resids = []
+        chunk_dEs = []
+        chunk_newton_its = []
+        for c in range(steps // chunk):
+            batch, tr = fn(ts_args, batch, jnp.asarray(c * chunk, dtype=jnp.int32))
+            chunk_best_resids.append(batch.best.resid)
+            chunk_dEs.append(tr["dE"])
+            chunk_newton_its.append(tr["newton_it"])
+        return batch, chunk_best_resids, chunk_dEs, chunk_newton_its
+
+    # --- shard_map: the per-device program, one field per chip --------------------------------------
+    if "shard_map" in args.modes:
+        try:
+            def per_device(ts_dyn_, local, it0):
+                if jax.tree.leaves(local)[0].shape[0] == 1:      # one field per chip: the serial program
+                    st, tr = chunk_of(ts_dyn_, jax.tree.map(lambda x: x[0], local), it0)
+                    return jax.tree.map(lambda x: x[None], (st, tr))
+                return jax.lax.map(lambda s: chunk_of(ts_dyn_, s, it0), local)
+
+            # check_vma=True rejects mrx.solvers.refine: its iteration count starts at 0 on all chips, then varies.
+            sharded = jax.jit(jax.shard_map(per_device, mesh=mesh, in_specs=(P(), P("eq"), P()),
+                                            out_specs=P("eq"), check_vma=False))
+            ts_rep = jax.device_put(ts_dyn, NamedSharding(mesh, P()))
+            batch0 = jax.device_put(stacked, NamedSharding(mesh, P("eq")))
+            rec["shard_map"] = _parallel(
+                "shard_map",
+                lambda: sharded(ts_rep, batch0, jnp.asarray(0, dtype=jnp.int32))[0],
+                lambda: relax_batch(sharded, ts_rep, batch0),
+                timed_first, serial_final, factors, steps, chunk, E0_list, energy_of, jax, np)
+        except Exception as exc:  # noqa: BLE001
+            rec["shard_map"] = _failure(exc)
+        write()
+
+    # --- jit_vmap: global view, the batch axis sharded and partitioned by the compiler ---------------
+    if "jit_vmap" in args.modes:
+        rep, bat = NamedSharding(mesh_auto, P()), NamedSharding(mesh_auto, P("eq"))
+        ts_rep = jax.device_put(ts_dyn, rep)
+        batch0 = jax.device_put(stacked, bat)
+        variant = "vmap(spmd_axis_name='eq')"
+        try:
+            batched = jax.jit(jax.vmap(chunk_of, in_axes=(None, 0, None), spmd_axis_name="eq"),
+                              in_shardings=(rep, bat, rep), out_shardings=bat)
+
+            def go_first():
+                with jax.set_mesh(mesh_auto):
+                    return batched(ts_rep, batch0, jnp.asarray(0, dtype=jnp.int32))[0]
+
+            def go():
+                with jax.set_mesh(mesh_auto):
+                    return relax_batch(batched, ts_rep, batch0)
+            r = _parallel("jit_vmap", go_first, go, timed_first, serial_final, factors, steps, chunk,
+                          E0_list, energy_of, jax, np)
+        except Exception as exc:  # noqa: BLE001  (retry with the shardings of the inputs alone)
+            print(f"[jit_vmap] {variant} failed ({type(exc).__name__}: {exc}); retrying with plain "
+                  f"vmap and in_shardings", flush=True)
+            variant = "vmap + in_shardings"
+            try:
+                batched = jax.jit(jax.vmap(chunk_of, in_axes=(None, 0, None)),
+                                  in_shardings=(rep, bat, rep), out_shardings=bat)
+                r = _parallel("jit_vmap",
+                              lambda: batched(ts_rep, batch0, jnp.asarray(0, dtype=jnp.int32))[0],
+                              lambda: relax_batch(batched, ts_rep, batch0),
+                              timed_first, serial_final, factors, steps, chunk, E0_list, energy_of, jax, np)
+            except Exception as exc2:  # noqa: BLE001
+                r = _failure(exc2)
+        r["variant"] = variant
+        rec["jit_vmap"] = r
+        write()
+
+    for mode in ("shard_map", "jit_vmap"):
+        if "serial" in rec and mode in rec and "t_warm_total_s" in rec[mode] and "t_warm_total_s" in rec["serial"]:
+            rec[mode]["speedup_vs_serial"] = rec["serial"]["t_warm_total_s"] / rec[mode]["t_warm_total_s"]
+            print(f"[{mode}] SPEEDUP vs serial (warm) = {rec[mode]['speedup_vs_serial']:.2f}x",
+                  flush=True)
+    write()
 
     results.update(t_process_s=time.perf_counter() - t_process, compile_total=CompileMetrics.summary(metrics.snapshot()))
     write()
     print(f"\n[done] {time.perf_counter() - t_process:.1f}s, wrote {out_path}", flush=True)
 
 
-def _parallel(mode, first_call, call, timed_first, serial_final, factors, steps, chunk, method,
-              E0_list, energy_of, jax, np):
+def _parallel(mode, first_call, call, timed_first, serial_final, factors, steps, chunk, E0_list, energy_of, jax, np):
     """Time the first (1-chunk compile) and steady-state call of a parallel mode and compare with serial."""
     _, t_first, comp = timed_first(mode, first_call)
     t = time.perf_counter()
@@ -421,9 +410,7 @@ def _parallel(mode, first_call, call, timed_first, serial_final, factors, steps,
         c_de = np.asarray(chunk_dEs[c_idx], dtype=np.float64)
         cum_dE = cum_dE - np.sum(c_de, axis=1)
         energy_drop_by_chunk[step_num] = cum_dE.tolist()
-        if method == "newton":
-            c_nit = np.asarray(chunk_newton_its[c_idx], dtype=np.int64)
-            newton_it_by_chunk[step_num] = c_nit.tolist()
+        newton_it_by_chunk[step_num] = np.asarray(chunk_newton_its[c_idx], dtype=np.int64).tolist()
         print(f"  [{mode} chunk @ step {step_num}] best_resid={[float(f'{x:.4e}') for x in c_res]}  "
               f"cum_dE={[float(f'{x:.4e}') for x in cum_dE]}", flush=True)
 
@@ -432,9 +419,7 @@ def _parallel(mode, first_call, call, timed_first, serial_final, factors, steps,
                best_resid_by_chunk=best_resid_by_chunk,
                energy_drop_by_chunk=energy_drop_by_chunk,
                E_final=E_finals, energy_drop=dE_list,
-               sharding=str(final.B_n.sharding))
-    if method == "newton":
-        rec["newton_it_by_chunk"] = newton_it_by_chunk
+               sharding=str(final.B_n.sharding), newton_it_by_chunk=newton_it_by_chunk)
     if serial_final is not None:
         ref_best = np.array([float(f.best.resid) for f in serial_final])
         B_par_f64 = np.asarray(B_par, dtype=np.float64)
@@ -448,7 +433,7 @@ def _parallel(mode, first_call, call, timed_first, serial_final, factors, steps,
             line += (f"  rel_diff_vs_serial: resid {rec['rel_diff_best_resid_vs_serial'][i]:.3e} "
                      f"field {rec['rel_diff_field_vs_serial'][i]:.3e}")
         print(line, flush=True)
-    print(f"[{method} {mode}] warm total ({n} equilibria, {len(final.B_n.sharding.device_set)} chips): {warm:.2f}s "
+    print(f"[{mode}] warm total ({n} equilibria, {len(final.B_n.sharding.device_set)} chips): {warm:.2f}s "
           f"({warm / n:.2f}s effective / eq)", flush=True)
     return rec
 

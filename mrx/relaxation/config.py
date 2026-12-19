@@ -1,7 +1,7 @@
 """The settings of a relaxation run, used by ``scripts/relax.py`` and the tutorials.
 
 :class:`RelaxConfig` holds every setting of a run, grouped into small frozen dataclasses (geometry, the target transform, seeding,
-descent method, Newton solve, step budget, resistive drive, prescribed pressure, prescribed current, mesh motion, output). The defaults on the classes are the
+Newton solve, step budget, resistive drive, prescribed pressure, prescribed current, mesh motion, output). The defaults on the classes are the
 production values, and invalid combinations raise a ``ValueError`` when the config is created. ``relax.py`` turns
 the same classes into its command line with ``tyro.cli``. The docstring under each field is its help text, and a
 field ``x`` of the group ``g`` is the option ``--g.x`` (underscores written as hyphens). :attr:`RelaxConfig.params`
@@ -11,7 +11,7 @@ is the flat record stored as ``params`` in ``relax.json``. :meth:`RelaxConfig.st
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field, fields, is_dataclass, replace
+from dataclasses import dataclass, field, fields, is_dataclass
 from enum import Enum, StrEnum
 from typing import Annotated, Literal, Optional
 
@@ -29,12 +29,6 @@ class Symmetry(StrEnum):
     STELLARATOR = "stellarator"     # nfp field periods and stellarator symmetry. Integrates half a period
     FIELD_PERIOD = "field-period"   # nfp field periods only
     NONE = "none"                   # no symmetry: zeta in [0, 1] covers the whole torus and nfp = 1
-
-
-class Method(StrEnum):
-    """How the relaxation step is computed."""
-    NEWTON = "newton"               # Newton steps with the energy Hessian (mrx.relaxation.newton)
-    GRADIENT = "gradient"           # gradient descent on the smoothed force
 
 
 class CurrentStart(StrEnum):
@@ -135,19 +129,8 @@ class Seed:
 
 
 @dataclass(frozen=True)
-class Descent:
-    """Descent method."""
-    method: Method = Method.NEWTON
-    """newton takes Newton steps with the energy Hessian, gradient takes gradient steps along the smoothed force."""
-
-    @property
-    def newton(self):
-        return self.method == Method.NEWTON
-
-
-@dataclass(frozen=True)
 class Newton:
-    """Gauss-Newton solve (with --descent.method newton, see mrx.relaxation.newton)."""
+    """The Gauss-Newton solve of every step (mrx.relaxation.newton)."""
     penalty: float = NEWTON_PENALTY
     """The weight of the penalty on flows along the field, in units of the field's strain along the field."""
     tol: float = NEWTON_TOL
@@ -161,10 +144,10 @@ class Newton:
 @dataclass(frozen=True)
 class Budget:
     """Step budget and stopping."""
-    steps: Optional[int] = None
-    """The maximum number of steps, a cap: the stops end a run earlier. Unset, it is 500 for Newton and 2000 for gradient descent."""
-    chunk: Optional[int] = None
-    """The number of steps per chunk. Diagnostics, checkpoints and the stopping test run once per chunk, and --budget.steps must be a multiple of it. Unset, it is 10 for Newton and 200 for gradient descent."""
+    steps: int = 500
+    """The maximum number of Newton steps, a cap: the stops end a run earlier."""
+    chunk: int = 10
+    """The number of steps per chunk. Diagnostics, checkpoints and the stopping test run once per chunk, and --budget.steps must be a multiple of it."""
     tol: Annotated[float, tyro.conf.arg(name="tol", prefix_name=False)] = field(default=MERIT_TOL, metadata=dict(record="tol"))
     """Stop as converged at the first stop test at which the stop merit max(m, m_out) is below this. m is the merit of the field, m^2 = r^T D^-1 r / E, the right-hand side r of the Newton system with the targets (force, shells, slips) in its preconditioner D^-1, relative to the field energy E (mrx.relaxation.merit). m_out is the size of the iota loop's step there, the change of the equilibrium its step of the current target would make in the merit's norm (mrx.relaxation.twist.outer_step_merit), 0 without --iota.target. The stop tests are the chunk boundaries after the rebuild there, not at a boundary with a move of the mesh, a seed (or one pending), before the last of the --budget.stages, or with --iota.target where the loop took no step. 0 runs all of --budget.steps."""
     stall: Annotated[int, tyro.conf.arg(name="stall", prefix_name=False)] = field(default=5, metadata=dict(record="stall"))
@@ -277,13 +260,12 @@ class Output:
 class RelaxConfig:
     """All settings of a relaxation run, one group per field in the order of the command line.
 
-    Only ``geometry`` has no default. Unset ``steps`` and ``chunk`` are filled in from the method when the config
-    is created. The ``record_prefix`` of a group is put before its field names in the flat record ``params``.
+    Only ``geometry`` has no default. The ``record_prefix`` of a group is put before its field names in the flat
+    record ``params``.
     """
     geometry: Geometry
     iota: Iota = field(default=Iota(), metadata=dict(record_prefix="iota_"))
     seed: Seed = field(default=Seed(), metadata=dict(record_prefix="seed_"))
-    descent: Descent = Descent()
     newton: Newton = field(default=Newton(), metadata=dict(record_prefix="newton_"))
     budget: Budget = Budget()
     drive: Drive = field(default=Drive(), metadata=dict(record_prefix="drive_"))
@@ -293,17 +275,12 @@ class RelaxConfig:
     output: Output = Output()
 
     def __post_init__(self):
-        d, b = self.descent, self.budget
-        # the budget's defaults depend on the method, so they are filled in here
-        steps = b.steps if b.steps is not None else (500 if d.newton else 2000)
-        chunk = b.chunk if b.chunk is not None else (10 if d.newton else 200)
-        object.__setattr__(self, "budget", replace(b, steps=steps, chunk=chunk))
-        if chunk < 1 or steps % chunk:
+        b = self.budget
+        if b.chunk < 1 or b.steps % b.chunk:
             raise ValueError("--budget.steps must be a positive multiple of --budget.chunk")
         for name, target in (("pressure", self.pressure), ("current", self.current), ("iota", self.iota)):
-            if target and (not d.newton or self.drive):
-                raise ValueError(f"--{name}.target needs Newton steps (--descent.method newton) and goes without "
-                                 "--drive.resistivity")
+            if target and self.drive:
+                raise ValueError(f"--{name}.target goes without --drive.resistivity")
         if self.current and self.iota and not self.current.start:
             raise ValueError("--iota.target and --current.target both set the current: give one, or the current "
                              "target as the start's with --current.start")
@@ -316,7 +293,7 @@ class RelaxConfig:
         """Return the :class:`~mrx.relaxation.loop.TimeStepper` for this configuration on the sequence ``seq``."""
         from mrx.relaxation.loop import TimeStepper, radial_cell_sq
         n = self.newton
-        return TimeStepper(seq=seq, newton=self.descent.newton, newton_penalty=n.penalty, newton_tol=n.tol,
+        return TimeStepper(seq=seq, newton_penalty=n.penalty, newton_tol=n.tol,
                            newton_maxiter=n.maxiter, newton_mass_solve_tol=n.mass_solve_tol,
                            resistivity=self.drive.resistivity * radial_cell_sq(seq))
 

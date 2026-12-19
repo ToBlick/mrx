@@ -102,10 +102,9 @@ listed there is reopened only with new measurements.
     1e-4 the relaxation stalls.
   - `NEWTON_PENALTY = 3.0` times the strain along the field lifts the field-aligned null space. 3 is within 6 % of
     the best on li383 and W7-X (`docs/research/relaxation.md` 3).
-- **Gradient descent** is the smoothed force, one solve of `M_1 + mu S_1` with `mu = SMOOTHING_C h_r^2`
-  (`SMOOTHING_C = 0.075`). It damps the two-cell radial mode on any mesh and commutes with the divergence
-  (`concepts/relaxation.md` 2).
-- **Step size**: the exact line search `dt_star`, capped at 1 with Newton. The maximal step far from equilibrium
+- **Newton only** since 2026-12-18. The gradient descent along the smoothed force (one solve of `M_1 + mu S_1`,
+  `mu = 0.075 h_r^2`) and `--descent.method` were removed.
+- **Step size**: the exact line search `dt_star`, capped at 1, the full Newton step. The maximal step far from equilibrium
   destroys surfaces (`docs/research/relaxation.md` 2-3). There is no CFL cap. The step is carried in forward-Euler
   substeps of at most `CFL = 0.5` logical cells each (`concepts/relaxation.md` 2).
 - **Resistive step** by backward Euler as one 1-form solve of `M_1 + eps S_1`, unconditionally stable with `div B`

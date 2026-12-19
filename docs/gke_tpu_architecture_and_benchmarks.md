@@ -52,7 +52,7 @@ Profile of one v5p chip (a one-off script, not in the repository). It is the op-
 * **The `E(k)` gather** (`Rows`, `seq.E(1) @ x`) is 52% of an `odd.M[1]` apply in float32 and 69% in double-single (13.4 of 19.3 ms).
 * **`MassChebyshev`** (degree 36) costs 216 ms per apply, and one Newton MINRES iteration about 0.48 s (200 iterations: 96.6 s). The MINRES solve hits its 200-iteration cap at the start field, on the H200 too, and on every step of the 12×20×12 runs.
 * **CG:** one iteration of the `even.L[1]` solve takes 7.5 ms on a TPU chip against 0.40 ms on the H200 (approximate: different runs).
-* **Velocity smoothing:** the `even.shifted(1, mu)` solve of a gradient step did not converge in the profile and took about 60% of the step; `main` has since rewritten these solves (#35), so this needs a recheck.
+* **Velocity smoothing:** the `even.shifted(1, mu)` solve of a gradient step did not converge in the profile and took about 60% of the step. The gradient step has since been removed (2026-12-18).
 
 Ideas: apply `E(k)` as an identity slice plus a small dense block instead of a gather; a tensor-product preconditioner inside `MassChebyshev` (degree 36 down to perhaps 10–20); a stronger MINRES preconditioner for Newton.
 

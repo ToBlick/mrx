@@ -85,7 +85,7 @@ The second unknown of the outer loop is `sigma = z = M_2^{-1} G_2^T M_3 u`, the 
 residual the loop judges is that of the saddle-point system of `(u, sigma)`. On li383 graded (48,64,24) it takes
 116 iterations and 40 ms, against 565 and 289 ms for MINRES on the saddle-point system, which it replaces.
 
-**Shifted solve.** This is the resistive step and the velocity smoothing.
+**Shifted solve.** This is the resistive step.
 Divided by `eps`, `M_k + eps L_k` is `delta M_k + L_k` with `delta = 1 / eps`,
 and one routine solves both it and `L_k` itself (`delta = 0`). With
 `G = G_{k-1}`:
@@ -115,7 +115,7 @@ solve did not converge.
 `seq.shifted_stiffness(k, eps).solve(b)` is the one solve of
 `M_k + eps S_k`. It is the solution for a `b` orthogonal to the closed forms.
 For any other `b` it differs from the solution by an exact form, so `G_k x`
-is the same. The velocity smoothing needs only that.
+is the same. The resistive step needs only that.
 
 **Leray projection.** `seq.leray(v, k=2)` removes the gradient part of a
 Dirichlet 2-form by the k = 3 split: the part removed is its `sigma`. The

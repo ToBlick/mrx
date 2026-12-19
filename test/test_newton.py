@@ -18,9 +18,8 @@ preconditioner of the 1-form Laplacian and ``C`` real and diagonal on the Fourie
 ``(x, P x) > 0`` and ``(x, P y) = (y, P x)`` for dual 1-forms ``x``, ``y``. The preconditioners are stored and applied
 in float32 (:data:`mrx.precision.LOW_DTYPE`), so the symmetry holds to the round-off of float32.
 
-A few steps of the gradient descent of the paper take positive steps, lower the energy and keep ``div B`` at round-off
-and the helicity up to grid-scale effects. The ten Newton steps of a run are on the Solov'ev fixture
-(``seq``, :class:`test.solovev.Solovev`), where the equilibrium is known.
+A few Newton steps take positive steps, lower the energy and keep ``div B`` at round-off and the helicity up to
+grid-scale effects, on the Solov'ev fixture (``seq``, :class:`test.solovev.Solovev`), where the equilibrium is known.
 
 The resistive step ``(M_2 + eps L_2) (B_1 - B_0) = -eps L_2 (B_0 - B_ref)`` lowers the distance from the reference
 by its energy identity ``(e_1, M_2 (e_0 - e_1)) = eps ||J(e_1)||^2_M``, ``e = B - B_ref``, ``J`` the weak current.
@@ -36,8 +35,9 @@ from mrx.relaxation.newton import (NEWTON_PENALTY, atom_profiles, parallel_penal
 from mrx.relaxation.physics import compute_force, current, resistive_step
 from test.conftest import divergence_free, energy_derivatives, ideal_flow
 
-GD_STEPS = 4
-#: |H_end - H_0| / (2 E_0) over the gradient-descent steps, grid-scale reconnection: 1.4e-8 measured (tokamak (12,16,6), float64, 2026-11-22).
+STEPS = 4
+#: |H_end - H_0| / (2 E_0) over the Newton steps, grid-scale reconnection: 6.0e-9 in float64 and 5.2e-9 in float32
+#: (tokamak (12,16,8), 2026-12-18).
 HELICITY_DRIFT = 3e-8
 
 
@@ -93,12 +93,11 @@ def test_spline_atom_is_symmetric_positive_definite(seq, b0):
     assert abs(xPy - yPx) < 1e2 * float(np.finfo(LOW_DTYPE).eps) * np.sqrt(xPx * yPy)
 
 
-def test_gradient_descent_descends(seq, b0):
-    """A few steps of the gradient descent of the paper (the smoothed force as the velocity) move along the
-    descent direction (``dt* > 0``), lower the energy at every step, keep ``div B`` at round-off (the topological
-    curl) and the helicity up to grid-scale reconnection."""
-    ts = TimeStepper(seq=seq, newton=False)
-    res = relax(initial_state(b0, ts), ts, steps=GD_STEPS, chunk=GD_STEPS, verbose=False)
+def test_newton_steps_descend(seq, b0):
+    """A few Newton steps move along the descent direction (``dt* > 0``), lower the energy at every step, keep
+    ``div B`` at round-off (the topological curl) and the helicity up to grid-scale reconnection."""
+    ts = TimeStepper(seq=seq)
+    res = relax(initial_state(b0, ts), ts, steps=STEPS, chunk=STEPS, verbose=False)
     dE = np.asarray(res.trace["dE"], dtype=float)
     H = np.asarray(res.qoi["helicity"], dtype=float)
     drift = abs(H[-1] - H[0]) / (2 * res.E0)

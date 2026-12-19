@@ -46,7 +46,7 @@ def _functionals(eq, seq):
     out = dict(energy=0.5 * float(odd.l2_norm_sq(B, 2)))
     F, p, _, _ = compute_force(B, seq)
     out["force"] = float(even.l2_norm(F, 2))
-    out["resid"] = float(initial_state(B, TimeStepper(seq=seq, newton=True)).best.resid)
+    out["resid"] = float(initial_state(B, TimeStepper(seq=seq)).best.resid)
     out["first_variation"] = energy_derivatives(seq, B, F / even.l2_norm(F, 2))[0]
     out["helicity"] = float(compute_helicity(B, seq, jnp.zeros(odd.n(1)))[0])
     s_q, T, _ = label(seq, B, ANISOTROPY, None, LABEL_TOL)
